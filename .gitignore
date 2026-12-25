@@ -1,0 +1,50 @@
+# 密钥、令牌与个人凭据（严禁提交）
+*.key
+*.pem
+*.p12
+*.pfx
+.env
+.env.*
+secrets/
+*elsevier*key*
+*wiley*token*
+*api_key*
+*secret*
+credentials.json
+
+# 个人自定义术语库（仅保留空模板 glossary/default.json）
+glossary/*.json
+!glossary/default.json
+
+# AI 助手与编辑器本地目录
+.workbuddy/
+.codebuddy/
+.vscode/
+.idea/
+
+# 翻译运行时临时文件与产出
+_tmp/
+output/
+supp/
+article.xml
+content.json
+zh.json
+translate_report.json
+refine_queue.json
+qa_patch.json
+refs_meta.json
+fig_manifest.json
+plan.json
+*.pdf
+
+# Python 缓存与虚拟环境
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# 系统文件
+.DS_Store
+Thumbs.db
+Desktop.ini

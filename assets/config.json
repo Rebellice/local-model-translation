@@ -1,0 +1,34 @@
+{
+  "_comment": "pdf-bilingual-translation 配置。所有脚本的唯一配置源。翻译与语义校对由 AI agent 完成，本文件不再包含任何本地模型配置；这里只保留翻译交接参数、术语库与 QA 阈值。",
+  "translate": {
+    "_comment": "agent 翻译交接参数：分块大小与 flags 判据。mode 决定术语注入档位。",
+    "mode": "full",
+    "temperature_note": "agent 翻译不使用采样参数；此字段仅为历史记录保留",
+    "max_tokens_ratio": 1.2,
+    "max_tokens_floor": 512,
+    "chunk": {
+      "max_chars": 1500,
+      "min_chars": 900,
+      "hard_max_chars": 2400
+    },
+    "cache_file": "_tmp/.translate_cache.json"
+  },
+  "glossary": {
+    "dir": "glossary",
+    "default_domain": "default",
+    "max_terms_per_prompt": 40,
+    "slice_terms_per_prompt": 5
+  },
+  "qa": {
+    "_comment": "qa_check.py 的确定性断言阈值。语义校对由 agent 完成（qa_agent.py 出任务）。",
+    "char_ratio_range": [
+      1.2,
+      2.6
+    ],
+    "cjk_min_ratio": 0.1,
+    "echo_ngram": 8,
+    "echo_threshold": 0.6,
+    "english_run_max": 8,
+    "refine_hit_rate_redline": 0.25
+  }
+}

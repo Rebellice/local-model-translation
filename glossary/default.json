@@ -1,0 +1,6 @@
+{
+  "_comment": "通用术语库空模板。你可以按研究方向新建 glossary/<domain>.json（已被 .gitignore 忽略），并把 assets/config.json 里的 glossary.default_domain 改成对应名称。source=manual 的条目不会被自动流程覆盖。",
+  "domain": "default",
+  "version": 1,
+  "entries": []
+}

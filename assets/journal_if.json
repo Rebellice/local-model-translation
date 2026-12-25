@@ -1,0 +1,7 @@
+{
+  "_comment": "参考文献/本文期刊名 → 影响因子（JIF）空模板。AI 遇到未收录期刊时，查证官方 JCR 值后运行 scripts/journal_if.py add 写回本表，后续文献自动共用；未命中的条目不标，避免张冠李戴。",
+  "year": null,
+  "source": "请按官方 Journal Citation Reports (JCR) 自行补充，或由 AI 运行 scripts/journal_if.py add 自动录入",
+  "note": "同一期刊可写多个别名（全称/缩写），值保持一致；含 & 的刊名直接写原字符即可。",
+  "journals": {}
+}
