@@ -56,7 +56,8 @@ def main() -> int:
     ap.add_argument("--workspace", required=True)
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--limit", type=int, default=20, help="清单里最多列几条")
-    ap.add_argument("--glossary", default=str(SKILL_DIR / "glossary" / "default.json"))
+    ap.add_argument("--glossary", default=None,
+                    help="术语库 json；不传则复用 config.glossary 内置库")
     args = ap.parse_args()
 
     ws = Path(args.workspace).resolve()
@@ -67,7 +68,8 @@ def main() -> int:
     if not report:
         sys.exit(f"[FATAL] 找不到 {tmp / 'translate_report.json'}，先跑 agent_translate.py ingest")
 
-    glossary = at.load_glossary(Path(args.glossary))
+    gloss_path = at.resolve_glossary(args.glossary)
+    glossary = at.load_glossary(gloss_path)
     items = {i["id"]: i for i in content.get("items", [])}
 
     rows = []
@@ -83,8 +85,8 @@ def main() -> int:
             "severity": "hard" if hard else "soft",
             "chars_en": rec.get("chars_en", 0),
             "char_ratio": rec.get("char_ratio", 0),
-            "en": (items.get(iid, {}).get("en") or "")[:600],
-            "zh": (zh.get(iid, "") or "")[:600],
+            "en": items.get(iid, {}).get("en") or "",
+            "zh": zh.get(iid, "") or "",
             "terms": [t["en"] for t in at.terms_in(items.get(iid, {}).get("en", ""), glossary, 40)],
         })
     rows.sort(key=lambda r: (r["severity"] != "hard", -r["chars_en"]))
@@ -120,7 +122,7 @@ def main() -> int:
             print(f"     ZH: {r['zh'][:90]}")
     print(f"\n[OK] 清单写入 {qpath}")
     print("[NEXT] agent 逐条校对：qa_agent.py prepare --workspace <ws>，"
-          "校对结果 ingest 后 --apply 写回，再 run_all.py --from build --to qa")
+          "校对结果 ingest 后 --apply 写回，再 run_all.py --from build --to qa-check")
     if args.json:
         print(json.dumps({k: v for k, v in out.items() if k != "queue"}, ensure_ascii=False))
     return 0

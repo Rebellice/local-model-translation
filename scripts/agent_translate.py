@@ -1,27 +1,19 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""agent_translate.py — agent 亲自翻译的结构化交接脚本（不调用任何本地模型）。
+"""agent_translate.py — 低 Token 批量翻译交接脚本（纯标准库，无本地模型依赖）。
 
-翻译与语义校对全部由 AI agent 完成。本脚本只做机械活：
-
-    prepare   读 _tmp/content.json → 分块、注入术语 → 出
-              _tmp/agent_work/plan.json（agent 要翻的全部任务）
-              + 每块一个待翻文件（_tmp/agent_work/tasks/<id>.txt）
-    ingest    读 _tmp/agent_work/outputs/<id>.txt → 合并分块 →
-              实体还原 → 算 flags → 写 _tmp/zh.json / translate_report.json /
-              .translate_cache.json
-    status    看进度（多少条已翻、还差哪些 id）
-
-agent 的工作流：
-    1. python agent_translate.py prepare --workspace <ws> [--mode full]
-    2. 逐个读 _tmp/agent_work/tasks/*.txt，按文件头部的术语与规则翻译，
-       把译文写到 _tmp/agent_work/outputs/<同名>.txt（UTF-8，只写译文）
-    3. python agent_translate.py ingest --workspace <ws>
-    4. python refine.py --workspace <ws>          （出精修清单，纯脚本）
-    5. python qa_agent.py --workspace <ws>        （出校对任务，agent 校对后 ingest）
-    6. run_all.py --from build --to qa            （组装 + 内联 + 断言）
-
-特性：分块、缓存、断点续传、确定性 flags。无第三方依赖，也不调用任何模型——翻译由 agent 完成。
+工作流（单一 Batch 分卷架构）：
+    1. prepare  零 Token 命中（固定标题字典/模板/句级 TM）→ 整段缓存 →
+                保守原子占位符 Masking（{{1}} {{2}}…，按左到右编号）→
+                产出 _tmp/agent_work/batches/：
+                  * glossary_sheet.md（本篇命中且去重的术语，全篇只读 1 次）
+                  * short_batch.tsv  （短标题/文献题名/短图注）
+                  * batch_XX.md      （正文分卷，可单会话或派独立无状态子代理并行）
+    2. ingest   解析 short_batch_out.tsv + batch_XX_out.md (+ retry_batch_out.md) →
+                还原占位符 → 自动后修复（上标/单位）→ 算 flags →
+                写 zh.json / translate_report.json / 整段缓存 / 句级 TM；
+                缺失或占位符损坏的条目自动生成 retry_batch.md。
+    3. status   查看当前分卷完成进度。
 """
 from __future__ import annotations
 
@@ -34,24 +26,25 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import auto_repair as ar  # noqa: E402
 import normalize as nz  # noqa: E402
+import tm_and_mask as tm  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 SKILL_DIR = HERE.parent
 CONFIG_PATH = SKILL_DIR / "assets" / "config.json"
 
-# 需要翻译的 item 类型；ref 是参考文献，按原文保留不译（reftitle 只译题名）
-TRANSLATABLE = {"h1", "h2", "h3", "h4", "p", "fig", "tab", "qt", "list", "note", "reftitle"}
+TRANSLATABLE = {"h1", "h2", "h3", "h4", "p", "fig", "tab", "qt", "list", "note", "boxed", "reftitle"}
 
 _TAG_RE = re.compile(r"<[^>]{1,80}>")
-
+_BATCH_HDR_RE = re.compile(r"^<<<\s*([A-Za-z0-9_]+)\s*>>>\s*$")
 _ENTITY_FIX = {
     "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'",
     "&nbsp;": " ", "&amp;": "&",
 }
 
 
-# ---------------------------------------------------------------- 基础
+# ---------------------------------------------------------------- 基础工具
 
 def load_json(path: Path, default=None):
     if not path.exists():
@@ -86,36 +79,19 @@ def load_config() -> dict:
     return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
 
 
-# ---------------------------------------------------------------- 文本处理
-
 def strip_inline(s: str) -> str:
-    """送翻译前剥掉行内 HTML 标签（agent 不该模仿标签输出）。"""
     return _TAG_RE.sub("", s or "")
 
 
 def clean_translation(s: str) -> str:
-    """还原 agent 误输出的 HTML 实体（顺序：先尖括号类，最后 &）。"""
     if not s:
         return s
     for ent in ("&lt;", "&gt;", "&quot;", "&#39;", "&nbsp;"):
         s = s.replace(ent, _ENTITY_FIX[ent])
-    s = s.replace("&amp;", "&")
-    return s
+    return s.replace("&amp;", "&")
 
 
-def numbers_core(text: str) -> set[str]:
-    """数字集合，只取每个数字 token 的底数（剥上标、剔 2D/3D）。"""
-    t = re.sub(r"<sup>.*?</sup>", " ", text or "", flags=re.DOTALL)
-    t = re.sub(r"\b[23]D\b", " ", t, flags=re.IGNORECASE)
-    out: set[str] = set()
-    for tok in nz.numbers_in(t):
-        m = re.match(r"^(\d+(?:[.,]\d+)?)", tok)
-        if m:
-            out.add(m.group(1).replace(",", "."))
-    return out
-
-
-# ---------------------------------------------------------------- 术语
+# ---------------------------------------------------------------- 术语与缓存
 
 def load_glossary(path: Path | None) -> list[dict]:
     if not path or not path.exists():
@@ -131,16 +107,14 @@ def load_glossary(path: Path | None) -> list[dict]:
         out.append({
             "en": en,
             "zh": zh,
-            "mode": e.get("mode", "translate"),   # keep | translate
+            "mode": e.get("mode", "translate"),
             "case": e.get("case", "insensitive"),
         })
-    # 长词优先，避免 `membrane` 抢在 `basement membrane` 之前命中
     out.sort(key=lambda x: len(x["en"]), reverse=True)
     return out
 
 
 def terms_in(text: str, glossary: list[dict], limit: int) -> list[dict]:
-    """挑出这段英文里真正出现的术语，长词优先、互不重叠。"""
     if not glossary:
         return []
     remaining = text
@@ -160,49 +134,44 @@ def terms_in(text: str, glossary: list[dict], limit: int) -> list[dict]:
     return hits
 
 
-def render_term_block(terms: list[dict]) -> str:
-    return "\n".join(f"{t['en']} 翻译成 {t['zh']}" for t in terms)
+def make_cache_key(mode: str, plain: str, glossary: list[dict], max_terms: int) -> str:
+    matched = terms_in(plain, glossary, max_terms) if mode != "none" else []
+    term_sig = "|".join(f"{t['en']}={t['zh']}" for t in matched)
+    return sha1(mode, plain, term_sig)
 
 
-def render_task_file(item_id: str, itype: str, chunk_no: int, n_chunks: int,
-                     terms: list[dict], piece: str) -> str:
-    """一个待翻块 = 一个 txt 文件。头部是给 agent 的指令，正文是英文。"""
-    head = [
-        f"# id={item_id}  type={itype}  chunk={chunk_no}/{n_chunks}",
-        "# 任务：把下方英文翻译成简体中文。规则：",
-        "#   1) 只输出译文本身，不要任何解释、不要 markdown 代码块、不要重复本头部。",
-        "#   2) 数字、单位符号（um、mL、h、μL）、统计量（P、n、±SD、SEM）一律照录，",
-        "#      不要把单位译成中文（不要写「微米」「毫升」）。",
-        "#   3) 专有名词（基因/蛋白/细胞系/软件/数据库名）保留英文。",
-        "#   4) 科学计数法保留上标形式（如 5 × 10⁶），不要写成 5 × 106。",
-        "#   5) 译文必须覆盖英文的全部句子，不得省略或用「……」截断。",
-    ]
-    if terms:
-        head.append("# 术语参照（英 翻译成 中）：")
-        head.append("# " + "\n# ".join(render_term_block(terms).splitlines()))
-    head.append("")
-    head.append(piece)
-    return "\n".join(head)
+def resolve_glossary(explicit: str | None) -> Path | None:
+    if explicit:
+        p = Path(explicit)
+        if not p.is_absolute():
+            cand = SKILL_DIR / p
+            p = cand if cand.exists() else p
+        return p.resolve()
+    g = load_config().get("glossary") or {}
+    d = Path(str(g.get("dir") or "glossary"))
+    if not d.is_absolute():
+        d = SKILL_DIR / d
+    return (d / f"{g.get('default_domain') or 'default'}.json").resolve()
 
 
-def build_prompt(text: str, terms: list[dict], mode: str) -> str:
-    """等价指令的紧凑版（--dry-run 用，与任务文件头部同规则）。"""
-    body = ("将以下文本翻译为中文。只输出译文，不要补充解释。"
-            "原文里的数字、单位符号（如 um、mL、h、μL）、统计量（P、n、±SD）一律保持原样，"
-            "不要把单位翻译成中文（不要写「微米」「毫升」）：")
-    if mode == "none" or not terms:
-        return f"{body}\n\n{text}"
-    return (
-        "参考下面的翻译：\n"
-        f"{render_term_block(terms)}\n\n"
-        f"{body}\n\n{text}"
-    )
+def resolve_tm_path(explicit: str | None = None) -> Path:
+    if explicit:
+        return Path(explicit).resolve()
+    cfg = load_config()
+    raw = (cfg.get("translate") or {}).get("tm_file")
+    if raw:
+        p = Path(str(raw))
+        return p if p.is_absolute() else (SKILL_DIR / p).resolve()
+    d = Path(str((cfg.get("glossary") or {}).get("dir") or "glossary"))
+    if not d.is_absolute():
+        d = SKILL_DIR / d
+    return (d / "tm.jsonl").resolve()
 
 
-# ---------------------------------------------------------------- flags
+# ---------------------------------------------------------------- 确定性 flags
 
-def compute_flags(en: str, zh: str, terms: list[dict], qcfg: dict) -> list[str]:
-    """确定性质量判据。返回命中的 flag 名单，空列表表示通过。"""
+def compute_flags(en: str, zh: str, terms: list[dict], qcfg: dict,
+                  itype: str = "p") -> list[str]:
     flags: list[str] = []
     if not zh.strip():
         return ["empty"]
@@ -217,7 +186,7 @@ def compute_flags(en: str, zh: str, terms: list[dict], qcfg: dict) -> list[str]:
     if nz.ngram_coverage(en, zh, int(qcfg.get("echo_ngram", 8))) > float(qcfg.get("echo_threshold", 0.6)):
         flags.append("echo")
 
-    if en.rstrip().endswith((".", "!", "?")) and not nz.has_terminal_punct(zh) and ratio < 0.25:
+    if itype == "p" and nz.is_truncated(en, zh):
         flags.append("truncated")
 
     if nz.english_run_max(zh) > int(qcfg.get("english_run_max", 8)):
@@ -226,41 +195,144 @@ def compute_flags(en: str, zh: str, terms: list[dict], qcfg: dict) -> list[str]:
     for t in terms:
         if t.get("mode") != "keep":
             continue
-        if t["en"].lower() in en.lower():
-            if t["en"].lower() not in zh.lower() and t["zh"] not in zh:
-                flags.append("term_missing")
-                break
+        if t["en"].lower() in en.lower() and t["en"].lower() not in zh.lower() and t["zh"] not in zh:
+            flags.append("term_missing")
+            break
 
-    miss = numbers_core(en) - numbers_core(zh)
-    if miss:
+    if nz.numbers_core(en) - nz.numbers_core(zh):
         flags.append("num_missing")
 
-    leads = re.findall(r"(?:^|\n)\s*(\d+(?:\.\d+)*)[.、)]", zh)
-    if len(leads) >= 2:
+    if ar.sem_sd_warning(en, zh):
+        flags.append("sem_sd")
+
+    if nz.is_merged(zh, itype):
         flags.append("merged")
 
     return flags
 
 
-# ---------------------------------------------------------------- prepare
+# ---------------------------------------------------------------- Batch 文件读写
+
+def parse_batch_md(path: Path) -> dict[str, str]:
+    if not path.exists():
+        return {}
+    out: dict[str, str] = {}
+    cur_id: str | None = None
+    buf: list[str] = []
+    for raw_line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        m = _BATCH_HDR_RE.match(raw_line.strip())
+        if m:
+            if cur_id is not None:
+                out[cur_id] = "\n".join(buf).strip()
+            cur_id = m.group(1)
+            buf = []
+        elif cur_id is not None:
+            buf.append(raw_line)
+    if cur_id is not None:
+        out[cur_id] = "\n".join(buf).strip()
+    return out
+
+
+def parse_short_tsv(path: Path) -> dict[str, str]:
+    if not path.exists():
+        return {}
+    out: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or "\t" not in s:
+            continue
+        iid, zh = s.split("\t", 1)
+        iid = iid.strip()
+        if iid and zh.strip():
+            out[iid] = zh.strip()
+    return out
+
+
+def _write_batch_files(work: Path, short_rows: list[tuple[str, str, str]],
+                       long_chunks: list[tuple[str, str, str]],
+                       all_terms: list[dict], batch_max_chars: int,
+                       enable_masking: bool) -> list[str]:
+    batches_dir = work / "batches"
+    batches_dir.mkdir(parents=True, exist_ok=True)
+    for old in batches_dir.glob("batch_*.md"):
+        old.unlink()
+    created: list[str] = []
+    mask_note = "保留 {{1}} 这类占位符原样不动（勿删勿改）；" if enable_masking else ""
+
+    if all_terms:
+        g_lines = [
+            "# 本篇命中术语表（去重，全篇只需读一次）",
+            "",
+            *[f"- {t['en']} -> {t['zh']}" for t in all_terms],
+        ]
+        (batches_dir / "glossary_sheet.md").write_text("\n".join(g_lines), encoding="utf-8")
+        created.append("glossary_sheet.md")
+
+    if short_rows:
+        s_lines = [
+            f"# 短文本批量翻译：每行 `id<TAB>英文` 译为 `id<TAB>中文` 写入 batches/short_batch_out.tsv。{mask_note}专有名词保留英文，只输出 TSV 行。",
+            *[f"{cid}\t{text.replace(chr(10), ' ').replace(chr(9), ' ')}" for cid, _it, text in short_rows],
+        ]
+        (batches_dir / "short_batch.tsv").write_text("\n".join(s_lines), encoding="utf-8")
+        created.append("short_batch.tsv")
+
+    vols: list[list[tuple[str, str, str]]] = []
+    cur: list[tuple[str, str, str]] = []
+    cur_len = 0
+    for row in long_chunks:
+        piece_len = len(row[2]) + 16
+        if cur and cur_len + piece_len > batch_max_chars:
+            vols.append(cur)
+            cur = []
+            cur_len = 0
+        cur.append(row)
+        cur_len += piece_len
+    if cur:
+        vols.append(cur)
+
+    term_hint = "参照 batches/glossary_sheet.md；" if all_terms else ""
+    for v_no, rows in enumerate(vols, 1):
+        fname = f"batch_{v_no:02d}.md"
+        out_name = f"batch_{v_no:02d}_out.md"
+        head = (
+            f"# 正文批量翻译（第 {v_no}/{len(vols)} 卷）：{term_hint}{mask_note}"
+            f"数字/单位符号/统计量照录，不得截断省略。\n"
+            f"# 输出到 batches/{out_name}，每块严格用 `<<<id>>>` 独占一行分隔（不要代码块）：\n"
+        )
+        body = "\n\n".join(f"<<<{cid}>>>\n{piece}" for cid, _it, piece in rows)
+        (batches_dir / fname).write_text(head + "\n" + body + "\n", encoding="utf-8")
+        created.append(fname)
+    return created
+
+
+# ---------------------------------------------------------------- prepare / ingest / status
 
 def prepare(ws: Path, mode: str, glossary_path: Path | None,
-            limit: int, force: bool) -> int:
+            limit: int, force: bool, enable_masking: bool | None = None,
+            enable_tm: bool | None = None, batch_max_chars: int | None = None,
+            tm_file: str | None = None) -> int:
     cfg = load_config()
     tcfg = cfg["translate"]
     gcfg = cfg["glossary"]
 
+    if enable_masking is None:
+        enable_masking = bool(tcfg.get("enable_masking", True))
+    if enable_tm is None:
+        enable_tm = bool(tcfg.get("enable_tm", True))
+    batch_max_chars = int(batch_max_chars or tcfg.get("batch_max_chars", 14000))
+
     content_path = ws / "_tmp" / "content.json"
     if not content_path.exists():
         sys.exit(f"[FATAL] 找不到 {content_path}，先跑 parse_pdf.py 或 parse_jats.py")
-
-    content = load_json(content_path, {})
-    items = content.get("items", [])
+    items = (load_json(content_path, {}) or {}).get("items", [])
     if not items:
         sys.exit("[FATAL] content.json 里没有 items")
 
     glossary = load_glossary(glossary_path)
-    log(f"[INIT] mode={mode} items={len(items)} glossary={len(glossary)}")
+    tm_path = resolve_tm_path(tm_file)
+    tm_data = tm.load_tm(tm_path) if enable_tm else {}
+    log(f"[INIT] mode={mode} mask={enable_masking} tm={enable_tm} "
+        f"items={len(items)} glossary={len(glossary)} tm_entries={len(tm_data)}")
 
     todo = [it for it in items if it.get("type") in TRANSLATABLE and it.get("en", "").strip()]
     if limit:
@@ -273,59 +345,105 @@ def prepare(ws: Path, mode: str, glossary_path: Path | None,
     log(f"[PLAN] 待翻 {len(pending)} / 总 {len(todo)}（已有译文 {len(todo) - len(pending)}）")
 
     work = ws / "_tmp" / "agent_work"
-    tasks = work / "tasks"
-    outs = work / "outputs"
-    tasks.mkdir(parents=True, exist_ok=True)
-    outs.mkdir(parents=True, exist_ok=True)
-
+    work.mkdir(parents=True, exist_ok=True)
     chunk_cfg = tcfg.get("chunk", {})
+    # Batch 模式下只切分极端超长段落，不再把普通 2000 字长段硬劈成 _c1/_c2
+    seg_max = int(chunk_cfg.get("max_chars", 4500))
+    seg_hard = int(chunk_cfg.get("hard_max_chars", 6000))
     max_terms = int(gcfg["max_terms_per_prompt"] if mode == "full"
                     else gcfg["slice_terms_per_prompt"])
 
-    plan: dict = {"mode": mode, "total": len(todo), "pending": len(pending),
-                  "tasks": {}, "glossary": str(glossary_path) if glossary_path else None}
-    n_task = 0
+    plan: dict = {
+        "mode": mode,
+        "enable_masking": enable_masking,
+        "enable_tm": enable_tm,
+        "total": len(todo),
+        "pending": len(pending),
+        "tasks": {},
+        "masks": {},
+        "glossary": str(glossary_path) if glossary_path else None,
+        "tm_file": str(tm_path) if enable_tm else None,
+    }
+    stats = {"dict": 0, "template": 0, "tm": 0, "cached": 0, "masked_atoms": 0}
+    short_rows: list[tuple[str, str, str]] = []
+    long_chunks: list[tuple[str, str, str]] = []
+    doc_terms_seen: dict[str, dict] = {}
+    n_pending_items = 0
+
     for it in pending:
         iid = it["id"]
-        plain = strip_inline(it.get("en", ""))
-        cache_key = sha1(mode, plain,
-                         "|".join(f"{t['en']}={t['zh']}"
-                                 for t in (glossary if mode != "none" else [])))
+        itype = it.get("type", "")
+        raw_en = it.get("en", "")
+        plain = strip_inline(raw_en)
+
+        if enable_tm:
+            zt_hit, zt_src = tm.try_zero_token(raw_en, itype, tm_data)
+            if zt_hit:
+                existing[iid] = zt_hit
+                plan["tasks"][iid] = {"chunks": [], "zero_token": zt_src, "type": itype, "terms": []}
+                stats[zt_src] = stats.get(zt_src, 0) + 1
+                continue
+
+        terms = terms_in(plain, glossary, max_terms) if mode != "none" else []
+        cache_key = make_cache_key(mode, plain, glossary, max_terms)
         if cache_key in cache:
-            # 缓存命中：直接写回 zh.json，不用 agent 再翻
             existing[iid] = cache[cache_key]
-            plan["tasks"][iid] = {"chunks": [], "cached": True}
+            plan["tasks"][iid] = {"chunks": [], "cached": True,
+                                  "terms": [t["en"] for t in terms], "type": itype}
+            stats["cached"] += 1
             log(f"[CACHE] {iid} 命中缓存，直接复用")
             continue
-        terms = terms_in(plain, glossary, max_terms) if mode != "none" else []
-        pieces = nz.chunk_text(
-            plain,
-            max_chars=int(chunk_cfg.get("max_chars", 1500)),
-            min_chars=int(chunk_cfg.get("min_chars", 900)),
-            hard_max=int(chunk_cfg.get("hard_max_chars", 2400)),
-        )
+
+        if enable_masking:
+            masked_raw, mapping = tm.mask_atoms(raw_en)
+            prepared_text = strip_inline(masked_raw)
+            if mapping:
+                plan["masks"][iid] = mapping
+                stats["masked_atoms"] += len(mapping)
+        else:
+            prepared_text = plain
+
+        for t in terms:
+            doc_terms_seen.setdefault(t["en"].lower(), t)
+
+        pieces = nz.chunk_text(prepared_text, max_chars=seg_max, min_chars=seg_max // 2, hard_max=seg_hard)
         chunk_names = []
         for k, piece in enumerate(pieces, 1):
             name = iid if len(pieces) == 1 else f"{iid}_c{k}"
-            (tasks / f"{name}.txt").write_text(
-                render_task_file(iid, it.get("type", ""), k, len(pieces), terms, piece),
-                encoding="utf-8")
             chunk_names.append(name)
-            n_task += 1
+            is_short = (
+                len(pieces) == 1
+                and (itype in ("h1", "h2", "h3", "h4", "reftitle")
+                     or (itype in ("fig", "tab", "qt", "boxed") and len(piece) <= 180))
+            )
+            if is_short:
+                short_rows.append((name, itype, piece))
+            else:
+                long_chunks.append((name, itype, piece))
+        n_pending_items += 1
         plan["tasks"][iid] = {"chunks": chunk_names, "cached": False,
-                              "terms": [t["en"] for t in terms], "type": it.get("type")}
+                              "terms": [t["en"] for t in terms], "type": itype}
 
-    save_json(ws / "_tmp" / "zh.json", existing)   # 缓存命中的先落盘
+    save_json(ws / "_tmp" / "zh.json", existing)
+    all_terms = sorted(doc_terms_seen.values(), key=lambda t: t["en"].lower())
+    batch_files = _write_batch_files(work, short_rows, long_chunks, all_terms,
+                                     batch_max_chars, enable_masking)
+    plan["batch_files"] = batch_files
+    plan["has_short_batch"] = bool(short_rows)
+    plan["batch_out_files"] = [f.replace(".md", "_out.md") for f in batch_files if f.startswith("batch_")]
     save_json(work / "plan.json", plan)
-    log(f"[DONE] 任务文件 {n_task} 个 → {tasks}")
-    log(f"[NEXT] agent 逐个翻译 {tasks}\\*.txt，译文写到 {outs}\\<同名>.txt，"
-        f"然后跑 ingest")
+
+    log(f"[SAVED] dict={stats['dict']} template={stats['template']} tm={stats['tm']} "
+        f"cached={stats['cached']} masked_atoms={stats['masked_atoms']} "
+        f"files={len(batch_files)} (待翻 {n_pending_items} 项)")
+    log(f"[DONE] 分卷任务 → {work / 'batches'}：{batch_files}")
+    log("[NEXT] 读 batches/glossary_sheet.md + 各分卷（单会话或每卷派独立无状态子代理），"
+        "写出 short_batch_out.tsv 与 batch_XX_out.md，然后跑 ingest")
     return 0
 
 
-# ---------------------------------------------------------------- ingest
-
-def ingest(ws: Path, qcfg: dict, glossary_path: Path | None, force: bool) -> int:
+def ingest(ws: Path, qcfg: dict, glossary_path: Path | None, force: bool,
+           enable_repair: bool | None = None) -> int:
     work = ws / "_tmp" / "agent_work"
     plan_path = work / "plan.json"
     if not plan_path.exists():
@@ -335,11 +453,28 @@ def ingest(ws: Path, qcfg: dict, glossary_path: Path | None, force: bool) -> int
     if not tasks:
         sys.exit("[FATAL] plan.json 里没有任务，先跑 prepare")
 
-    outs = work / "outputs"
-    content = load_json(ws / "_tmp" / "content.json", {})
-    items = {i["id"]: i for i in content.get("items", [])}
+    cfg = load_config()
+    if enable_repair is None:
+        enable_repair = bool((cfg.get("translate") or {}).get("auto_repair", True))
+    masks = plan.get("masks") or {}
+    enable_tm = bool(plan.get("enable_tm", True))
+    tm_path = Path(plan["tm_file"]) if plan.get("tm_file") else resolve_tm_path()
+    tm_data = tm.load_tm(tm_path) if enable_tm else {}
+
+    batches_dir = work / "batches"
+    batch_results: dict[str, str] = {}
+    if plan.get("has_short_batch"):
+        batch_results.update(parse_short_tsv(batches_dir / "short_batch_out.tsv"))
+    for out_name in (plan.get("batch_out_files") or []):
+        batch_results.update(parse_batch_md(batches_dir / out_name))
+    batch_results.update(parse_batch_md(batches_dir / "retry_batch_out.md"))
+
+    items = {i["id"]: i for i in (load_json(ws / "_tmp" / "content.json", {}) or {}).get("items", [])}
     glossary = load_glossary(glossary_path)
-    max_terms = int((load_config().get("glossary") or {}).get("max_terms_per_prompt", 40))
+    gcfg = cfg.get("glossary") or {}
+    mode = plan.get("mode", "full")
+    max_terms = int(gcfg.get("max_terms_per_prompt", 40) if mode == "full"
+                    else gcfg.get("slice_terms_per_prompt", 5))
     cache_path = ws / "_tmp" / ".translate_cache.json"
     cache = {} if force else (load_json(cache_path, {}) or {})
 
@@ -347,10 +482,34 @@ def ingest(ws: Path, qcfg: dict, glossary_path: Path | None, force: bool) -> int
     existing: dict = {} if force else (load_json(zh_path, {}) or {})
     report: dict = {}
     failed: list[str] = []
+    retry_items: list[tuple[str, str, str]] = []
+    repair_logs: list[dict] = []
+    tm_new_pairs: list[tuple[str, str, str]] = []
     done = 0
 
     for iid, spec in tasks.items():
-        if spec.get("cached"):
+        if spec.get("zero_token") or spec.get("cached"):
+            it = items.get(iid, {})
+            zh_auto = existing.get(iid, "")
+            if it and zh_auto:
+                terms_hit = spec.get("terms") or []
+                hit_terms = [t for t in glossary if t["en"] in set(terms_hit)]
+                src_tag = spec.get("zero_token") or "cache"
+                fl = ([] if (it.get("type") == "reftitle" or src_tag == "dict")
+                      else compute_flags(it.get("en", ""), zh_auto, hit_terms, qcfg,
+                                         itype=it.get("type", "p")))
+                report[iid] = {
+                    "type": it.get("type"),
+                    "chars_en": len(it.get("en", "")),
+                    "chars_zh": len(zh_auto),
+                    "char_ratio": round(nz.char_ratio(it.get("en", ""), zh_auto), 3),
+                    "chunks": 0,
+                    "cached": bool(spec.get("cached")),
+                    "zero_token": spec.get("zero_token"),
+                    "terms": terms_hit,
+                    "flags": fl,
+                    "translator": src_tag,
+                }
             continue
         chunk_names = spec.get("chunks") or []
         if not chunk_names:
@@ -360,47 +519,92 @@ def ingest(ws: Path, qcfg: dict, glossary_path: Path | None, force: bool) -> int
         parts = []
         missing = False
         for name in chunk_names:
-            p = outs / f"{name}.txt"
-            if not p.exists():
+            txt = batch_results.get(name)
+            if not txt:
                 missing = True
-                log(f"[MISS] {iid}: 缺 {name}.txt")
+                log(f"[MISS] {iid}: batch 输出缺 {name}")
                 break
-            parts.append(p.read_text(encoding="utf-8", errors="replace").strip())
+            parts.append(txt.strip())
         if missing or not parts:
             failed.append(iid)
+            it_miss = items.get(iid, {})
+            if it_miss:
+                raw_m = it_miss.get("en", "")
+                retry_txt = strip_inline(tm.mask_atoms(raw_m)[0]) if (plan.get("enable_masking") and iid in masks) else strip_inline(raw_m)
+                retry_items.append((iid, "missing", retry_txt))
             continue
-        zh = clean_translation("\n".join(parts))
+
         it = items.get(iid, {})
-        plain = strip_inline(it.get("en", ""))
-        cache_key = sha1(plan.get("mode", "full"), plain,
-                         "|".join(f"{t['en']}={t['zh']}"
-                                 for t in terms_in(plain, glossary, max_terms)))
-        cache[cache_key] = zh
+        en_raw = it.get("en", "")
+        plain = strip_inline(en_raw)
+        zh = clean_translation("\n".join(parts))
+
+        mask_broken: list[str] = []
+        if iid in masks:
+            zh, mask_broken = tm.unmask_atoms(zh, masks[iid])
+
+        repaired_entries: list[dict] = []
+        if enable_repair:
+            zh, repaired_entries = ar.repair_one(en_raw, zh)
+            if repaired_entries:
+                repair_logs.append({"id": iid, "repairs": repaired_entries})
+
+        cache_key = make_cache_key(mode, plain, glossary, max_terms)
+        if not mask_broken:
+            cache[cache_key] = zh
         existing[iid] = zh
         terms_hit = spec.get("terms") or []
         hit_terms = [t for t in glossary if t["en"] in set(terms_hit)]
-        # 题名是短句：长度比 / 数字断言不适用于它，别让它污染 refine 队列
         fl = ([] if it.get("type") == "reftitle"
-              else compute_flags(it.get("en", ""), zh, hit_terms, qcfg))
+              else compute_flags(en_raw, zh, hit_terms, qcfg, itype=it.get("type", "p")))
+        if mask_broken:
+            fl.append("mask_broken")
+            log(f"[WARN] {iid} 占位符损坏: {', '.join(mask_broken)}")
+            retry_items.append((iid, f"mask_broken:{','.join(mask_broken)}",
+                                strip_inline(tm.mask_atoms(en_raw)[0])))
+        if enable_tm and not fl:
+            tm_new_pairs.append((en_raw, zh, it.get("type", "p")))
+
         report[iid] = {
             "type": it.get("type"),
-            "chars_en": len(it.get("en", "")),
+            "chars_en": len(en_raw),
             "chars_zh": len(zh),
-            "char_ratio": round(nz.char_ratio(it.get("en", ""), zh), 3),
+            "char_ratio": round(nz.char_ratio(en_raw, zh), 3),
             "chunks": len(chunk_names),
             "cached": False,
             "terms": terms_hit,
             "flags": fl,
+            "repaired": len(repaired_entries),
             "translator": "agent",
         }
+        if mask_broken:
+            report[iid]["mask_errors"] = mask_broken
         done += 1
-        log(f"[{done}] {iid} {len(it.get('en', ''))}->{len(zh)}ch flags={fl or '-'}")
+        log(f"[{done}] {iid} {len(en_raw)}->{len(zh)}ch flags={fl or '-'}"
+            + (f" repaired={len(repaired_entries)}" if repaired_entries else ""))
 
     save_json(zh_path, existing)
     old_report = load_json(ws / "_tmp" / "translate_report.json", {}) or {}
     old_report.update(report)
     save_json(ws / "_tmp" / "translate_report.json", old_report)
     save_json(cache_path, cache)
+    if repair_logs:
+        save_json(ws / "_tmp" / "auto_repair_log.json", repair_logs)
+        log(f"[REPAIR] 自动修复 {len(repair_logs)} 段 → _tmp/auto_repair_log.json")
+    if enable_tm and tm_new_pairs:
+        n_tm_add = tm.append_tm(tm_path, tm_data, tm_new_pairs)
+        if n_tm_add:
+            log(f"[TM] 新增沉淀 {n_tm_add} 条干净短句 → {tm_path}")
+
+    if retry_items:
+        rpath = work / "batches" / "retry_batch.md"
+        r_head = (
+            "# 补译/修复清单：仅包含缺失或占位符损坏的条目。"
+            "保留 {{k}} 占位符原样，写出 batches/retry_batch_out.md：\n"
+        )
+        r_body = "\n\n".join(f"<<<{rid}>>>\n# reason={rsn}\n{txt}" for rid, rsn, txt in retry_items)
+        rpath.write_text(r_head + "\n" + r_body + "\n", encoding="utf-8")
+        log(f"[RETRY] 已生成 {rpath}（{len(retry_items)} 条），补译后重跑 ingest")
 
     hit = sum(1 for r in report.values() if r["flags"])
     log(f"[DONE] 收 {done} 条 / flags 命中 {hit} / 缺 {len(failed)}")
@@ -410,21 +614,24 @@ def ingest(ws: Path, qcfg: dict, glossary_path: Path | None, force: bool) -> int
     return 0
 
 
-# ---------------------------------------------------------------- status
-
 def status(ws: Path) -> int:
     work = ws / "_tmp" / "agent_work"
     plan = load_json(work / "plan.json", {})
     if not plan:
         sys.exit("[FATAL] 找不到 plan.json，先跑 prepare")
-    outs = work / "outputs"
+    bdir = work / "batches"
+    batch_results: dict[str, str] = {}
+    if plan.get("has_short_batch"):
+        batch_results.update(parse_short_tsv(bdir / "short_batch_out.tsv"))
+    for name in (plan.get("batch_out_files") or []):
+        batch_results.update(parse_batch_md(bdir / name))
+    batch_results.update(parse_batch_md(bdir / "retry_batch_out.md"))
     done = missing = 0
     for iid, spec in (plan.get("tasks") or {}).items():
-        if spec.get("cached"):
+        if spec.get("cached") or spec.get("zero_token"):
             done += 1
             continue
-        ok = all((outs / f"{n}.txt").exists() for n in spec.get("chunks") or [])
-        if ok:
+        if all(bool(batch_results.get(n)) for n in spec.get("chunks") or []):
             done += 1
         else:
             missing += 1
@@ -434,31 +641,21 @@ def status(ws: Path) -> int:
 
 # ---------------------------------------------------------------- CLI
 
-def resolve_glossary(explicit: str | None) -> Path | None:
-    if explicit:
-        p = Path(explicit)
-        if not p.is_absolute():
-            cand = SKILL_DIR / p
-            p = cand if cand.exists() else p
-        return p.resolve()
-    cfg = load_config()
-    g = cfg.get("glossary") or {}
-    d = Path(str(g.get("dir") or "glossary"))
-    if not d.is_absolute():
-        d = SKILL_DIR / d
-    return (d / f"{g.get('default_domain') or 'default'}.json").resolve()
-
-
 def main() -> int:
-    ap = argparse.ArgumentParser(description="agent 亲自翻译的交接脚本")
+    ap = argparse.ArgumentParser(description="低 Token 批量翻译交接脚本")
     ap.add_argument("command", choices=["prepare", "ingest", "status"])
     ap.add_argument("--workspace", required=True)
     ap.add_argument("--mode", choices=["none", "full", "slice"], default="full",
                     help="术语注入：none 裸翻 / full 全量 / slice 按段命中")
+    ap.add_argument("--batch-max-chars", type=int, default=None,
+                    help="每卷英文字符上限（默认读 config.json）")
+    ap.add_argument("--no-mask", action="store_true", help="关闭保守原子占位符 Masking")
+    ap.add_argument("--no-tm", action="store_true", help="关闭固定标题字典/模板/句级 TM")
+    ap.add_argument("--tm-file", default=None, help="自定义句级 TM JSONL 路径")
+    ap.add_argument("--no-repair", action="store_true", help="关闭 ingest 后确定性自动修复")
     ap.add_argument("--glossary", default=None)
     ap.add_argument("--limit", type=int, default=0, help="只准备前 N 条（调试用）")
     ap.add_argument("--force", action="store_true", help="忽略已有译文与缓存")
-    ap.add_argument("--dry-run", action="store_true", help="只打印示例任务，不落盘")
     args = ap.parse_args()
 
     try:
@@ -467,23 +664,20 @@ def main() -> int:
         pass
 
     ws = Path(args.workspace).resolve()
-    cfg = load_config()
-    qcfg = cfg.get("qa") or {}
+    qcfg = (load_config().get("qa") or {})
     glossary_path = resolve_glossary(args.glossary)
 
     if args.command == "prepare":
-        if args.dry_run:
-            content = load_json(ws / "_tmp" / "content.json", {}) or {}
-            items = [i for i in content.get("items", [])
-                     if i.get("type") in TRANSLATABLE and i.get("en", "").strip()][:2]
-            for it in items:
-                terms = terms_in(it.get("en", ""), load_glossary(glossary_path), 40)
-                print("=" * 60)
-                print(build_prompt(it.get("en", "")[:400], terms, args.mode)[:1200])
-            return 0
-        return prepare(ws, args.mode, glossary_path, args.limit, args.force)
+        return prepare(
+            ws, args.mode, glossary_path, args.limit, args.force,
+            enable_masking=(False if args.no_mask else None),
+            enable_tm=(False if args.no_tm else None),
+            batch_max_chars=args.batch_max_chars,
+            tm_file=args.tm_file,
+        )
     if args.command == "ingest":
-        return ingest(ws, qcfg, glossary_path, args.force)
+        return ingest(ws, qcfg, glossary_path, args.force,
+                      enable_repair=(False if args.no_repair else None))
     return status(ws)
 
 

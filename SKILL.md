@@ -7,7 +7,7 @@ agent_created: true
 
 # 文献中英对照翻译
 
-**翻译与语义校对全部由 AI agent 亲自完成**，脚本只做机械活：解析、取图、
+**翻译与语义校对全部由 agent（AI agent）亲自完成**，脚本只做机械活：解析、取图、
 分块出任务、回收译文、算确定性 flags、组装与断言。
 
 产出是**上下对照**（英文段在上、中文段在下）的自包含单文件 HTML：CSS 内联、图片 base64 内嵌，
@@ -17,12 +17,12 @@ agent_created: true
 
 ```
 取底本 → parse（content.json）→ 取图（figs）
-  → agent_translate.py prepare     出翻译任务（tasks/*.txt）
-  → agent 逐条翻译，写 outputs/*.txt
-  → agent_translate.py ingest      回收 → zh.json + flags
+  → agent_translate.py prepare     零 token（标题字典/TM）+ 原子占位符 Mask + 分卷（batches/）
+  → agent 批量翻译               读 glossary_sheet.md + short_batch.tsv + batch_XX.md（可选每卷派独立无状态子代理）
+  → agent_translate.py ingest      还原占位符 + 自动后修复 + 写 zh.json / TM / flags
   → refine.py                      精修清单（红黄绿）
-  → qa_agent.py prepare            出校对任务 → agent 校对 → ingest --apply
-  → run_all.py --from build        组装 → 内联 → 19 项断言 → verify_title.py
+  → qa_agent.py prepare            出单一 qa_batch.md → agent 校对 → ingest --apply
+  → run_all.py --from build        组装 → 内联 → 断言 → verify_title.py
 ```
 
 ## 第 0 步：全文获取（先分诊）
@@ -45,37 +45,43 @@ python scripts\fetch_wiley_tdm.py --doi <DOI> --outdir <ws>     :: 需 WILEY_TDM
 python scripts\fetch_elsevier.py --doi <DOI> --outdir <ws>      :: 需 ELSEVIER_API_KEY
 ```
 
-`fetch_jats` 一条命令拿齐 `article.xml` + `supp/`（补充材料与插图）+ `output/figures/figN.jpg`；退出码 2/3 表示「没 PMCID」或「没进开放全文」。`fetch_wiley_tdm` 直接落 `paper.pdf`，退出码 2/3/5 分别是无权限、非 PDF、缺 token。`fetch_elsevier` 落 `article.xml`（Elsevier JA DTD 已转成 JATS）+ `_raw/elsevier.xml` + 插图，是**四家里唯一直接拿到结构化全文 XML** 的。
+`fetch_jats` 一条命令拿齐 `article.xml` + `supp/`（补充材料与插图，解压后自动清 `_supp.zip`，可加 `--keep-zip` 保留）+ `output/figures/figN.{jpg,png}`；退出码 2/3 表示「没 PMCID」或「没进开放全文」。`fetch_wiley_tdm` 直接落 `paper.pdf`，退出码 2/3/5 分别是无权限、非 PDF、缺 token。`fetch_elsevier` 落 `article.xml`（Elsevier JA DTD 已转成 JATS）+ `_raw/elsevier.xml` + 插图，是**四家里唯一直接拿到结构化全文 XML** 的。
 
 一句话：**OA 抓 JATS；Springer 直连（IP 授权）；Wiley 走 TDM API（绕过 Cloudflare）；Elsevier 走官方 API（拿全文 XML）；剩下既没直连也没接口的才上内置浏览器。** 判断链、参数、五条路线的完整命令与坑 → `references/fulltext-acquisition.md`。
 
 ## 主流程（agent 执行）
 
-命令前缀统一为 `python "<skill>\scripts\"`（也可换成自己的 Python 3.10+ 绝对路径；`parse_pdf.py` 与 `smoke_test.py` 需安装 `pymupdf`）
+命令前缀统一为 `"python" "<skill>\scripts\"`
 
 ### 1. 解析 + 取图 + 出翻译任务
 
 ```
 run_all.py --workspace <ws> --input article.xml --source jats ^
-    --title "标题_中英对照.html" --pmcid PMC0000000 --doi 10.1002/example.doi --to translate
+    --title "标题_中英对照.html" --pmcid PMC0000000 --doi 10.1002/xxxx --to translate
 ```
 
-跑到 `translate` 为止：解析 → 取图 → `agent_translate.py prepare` 出任务。
-产出 `_tmp/agent_work/tasks/*.txt`（每块一个文件，头部带术语与翻译规则）与 `plan.json`。
+跑到 `translate` 为止：解析 → 取图 → `agent_translate.py prepare`。
+统一采用低 token 的 **`batch` 分卷模式**：
+- 脚本先用固定标题字典、模板槽位与句级 TM 直接解决可确定性命中的项（**0 token**）；
+- 对语序无关且值得保护的不可译原子（`10<sup>6</sup>`、`2<sup>-ΔΔCt</sup>`、`CO<sub>2</sub>`、多引用/区间引用 `[1–3]`、URL/DOI/Email）做保守占位符 Masking（纯 ASCII `{{1}}` `{{2}}`…，按左到右编号，跳过单条 `[1]`）；
+- 其余内容打包到 `_tmp/agent_work/batches/`：`glossary_sheet.md`（去重术语，全篇只读一次）、`short_batch.tsv`（短标题/题名）与 2–4 个 `batch_XX.md`（正文分卷）。
 
 * PDF 路线：`--source pdf`，`--input` 给 PDF 路径。**首页是否算正文由脚本自己判断**（第 1 页
 有 `INTRODUCTION` 就自动纳入），`--first-page-body` 一般不用传；解析完先看 `[SRC]` 和
 `[COUNTS]` 两行，判据见下节「PDF 降级路线」
 * 断了续跑：`--from <step> --to <step>`（可选值：parse/figs/translate/refine/qa/build/inline/qa-check）
 
-### 2. agent 翻译（核心步骤）
+### 2. agent 翻译（默认 Batch 分卷，核心省 token 步骤）
 
-逐个读 `_tmp/agent_work/tasks/*.txt`，把译文写到 `_tmp/agent_work/outputs/<同名>.txt`（UTF-8，
-**只写译文本身**，不要解释、不要代码块、不要重复文件头）。翻译规则（任务文件头部也有）：
+先读一次 `_tmp/agent_work/batches/glossary_sheet.md`，再处理分卷（若宿主支持无状态子代理，可每卷派一个独立子代理并行翻，把 $O(T^2)$ 上下文压成 $O(N)$）：
 
-1. 数字、单位符号（um、mL、h、μL）、统计量（P、n、±SD、SEM）一律照录，**不译单位**
-2. 专有名词（基因/蛋白/细胞系/软件/数据库名）保留英文
-3. 科学计数法保留上标形式（5 × 10⁶，不要写 5 × 106）
+- **`short_batch.tsv`** → 写 `batches/short_batch_out.tsv`（每行 `id<TAB>中文`，只写 TSV 行）
+- **`batch_XX.md`** → 写 `batches/batch_XX_out.md`（每块用 `<<<id>>>` 独占一行分隔，不要代码块）
+
+翻译规则（同样精简写在分卷顶部）：
+1. **占位符 `{{1}}`、`{{2}}` 原样保留**，勿删勿改勿重复（回收时脚本会自动还原为上标/引用/链接）
+2. 普通数字、单位符号（um、mL、h、μL）、统计量（P、n、±SD、SEM）照录，**不译单位**
+3. 专有名词（基因/蛋白/细胞系/软件/数据库名）保留英文
 4. 译文必须覆盖英文全部句子，不得省略或截断
 5. 参考文献条目（type=ref）不译；reftitle（文献题名）要译
 
@@ -85,23 +91,22 @@ run_all.py --workspace <ws> --input article.xml --source jats ^
 agent_translate.py ingest --workspace <ws>
 ```
 
-产出 `zh.json` + `translate_report.json`（含每段 flags）。缺项会报 `[MISS]`，
-补齐对应 outputs 文件后重跑 ingest 即可（缓存命中不会重翻）。
+脚本自动完成：解析分卷 → 还原占位符并检错 → 确定性自动后修复（如 `106`→`10⁶`、`微米`→`μm`）→ 写入 `zh.json` + `translate_report.json` + 句级 TM 沉淀。若有缺失或占位符损坏，会自动生成 `batches/retry_batch.md` 仅补译出错项。
 
-### 3. 精修队列 + agent 校对
+### 3. 精修队列 + agent 批量校对
 
 ```
 refine.py --workspace <ws>                :: 出 refine_queue.json（红黄绿判定）
-qa_agent.py prepare --workspace <ws>      :: 出校对任务 _tmp/qa_work/tasks/*.txt
+qa_agent.py prepare --workspace <ws>      :: 默认出单一 _tmp/qa_work/qa_batch.md
 ```
 
-agent 逐条校对：重点查三类自动判据抓不到的盲区——**量级错**（5×10⁶→5×106）、
-**算术错**（40+30→30）、**统计术语错**（SEM 译成标准偏差）。
-结果写 `_tmp/qa_work/outputs/<id>.json`：`{"verdict":"ok"|"fix","zh_fixed":"完整译文","reason":"..."}`。
-**fix 时必须给完整译文**，禁止截断或用「……」省略。
+agent 一次读完 `qa_batch.md`，重点查三类盲区——**量级错**、**算术错**、**统计术语错（SEM≠SD）**。
+结果只写 **1 个** `_tmp/qa_work/qa_batch_out.md`：
+- 无需修改：单行写 `<<<id:OK>>>`
+- 需要修改：先写 `<<<id>>>` 独占一行，下一行起写**完整译文**（禁止截断或「……」省略）。
 
 ```
-qa_agent.py ingest --workspace <ws> --apply   :: 汇总 qa_patch.json 并写回 zh.json
+qa_agent.py ingest --workspace <ws> --apply   :: 汇总 qa_patch.json 并写回 zh.json（刷新 report）
 ```
 
 ### 4. 组装 + 断言 + 标题验收
@@ -209,7 +214,7 @@ PDF 文本层会把这些东西当独立段落吐出来，过去全靠人眼抓�
 * **翻译与校对**：agent 亲自完成。
 * `assets/config.json` — 唯一配置源：翻译交接参数（分块大小）、术语库路径、QA 阈值。
 * `glossary/default.json` — 跨篇持久术语库空模板（可按研究方向另建 `glossary/<domain>.json`，默认已被 `.gitignore` 忽略）。
-* **解释器要求**：`parse_pdf.py` 和 `smoke_test.py` 依赖 `pymupdf`，需使用已安装 `pymupdf` 的 Python 3.10+ 环境；其余脚本仅需标准库 Python 3.10+。
+* **解释器要求**：`parse_pdf.py`、`extract_pdf.py` 与 `extract_figs.py` 依赖 `pymupdf`（`extract_figs.py` 另需 `Pillow`），需使用已安装对应依赖的 Python 3.10+ 环境；其余脚本（含 `smoke_test.py`）仅需标准库 Python 3.10+。
 
 ## 目录结构
 
@@ -218,8 +223,8 @@ SKILL.md                       本文件（入口）
 assets/bilingual.css           唯一正式样式规范（字体内嵌，跨设备自包含）
 assets/config.json             配置源（翻译交接参数 / 术语库 / QA 阈值）
 assets/journal_if.json         期刊影响因子表（JCR 2024，刊名→IF）
-glossary/<domain>.json         跨篇持久术语库
-scripts/                       19 个脚本，见 references/pipeline.md
+glossary/<domain>.json         跨篇持久术语库（tm.jsonl 为句级翻译记忆）
+scripts/                       23 个脚本，见 references/pipeline.md
 references/                    按需读取的详细文档
 ```
 

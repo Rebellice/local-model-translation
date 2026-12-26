@@ -42,6 +42,31 @@ def tag(e: ET.Element) -> str:
     return e.tag.split("}")[-1]
 
 
+def strip_namespaces(root: ET.Element) -> None:
+    """原地剥离元素默认/前缀命名空间（保留 xlink:href），兼容带 xmlns 的 JATS XML。"""
+    for e in root.iter():
+        if isinstance(e.tag, str) and "}" in e.tag:
+            e.tag = e.tag.split("}", 1)[1]
+        if e.attrib:
+            new_attrib = {}
+            changed = False
+            for k, v in e.attrib.items():
+                if k == XLINK_HREF:
+                    new_attrib[k] = v
+                elif "}" in k:
+                    local_k = k.split("}", 1)[1]
+                    if local_k == "href" and "xlink" in k.lower():
+                        new_attrib[XLINK_HREF] = v
+                    else:
+                        new_attrib[local_k] = v
+                    changed = True
+                else:
+                    new_attrib[k] = v
+            if changed:
+                e.attrib.clear()
+                e.attrib.update(new_attrib)
+
+
 def esc(t: str) -> str:
     return html.escape(t, quote=False)
 
@@ -76,7 +101,7 @@ def render(node: ET.Element | None, skip_figs: bool = True) -> str:
         elif t in ("ext-link", "uri", "email"):
             inner = render(ch)
             out.append(inner)
-        elif t in ("inline-formula", "disp-formula", "tex-math", "mml:math"):
+        elif t in ("inline-formula", "disp-formula", "tex-math", "mml:math", "math"):
             out.append(render(ch))
         elif t in ("graphic", "fig", "table-wrap", "table", "object-id"):
             if skip_figs:
@@ -312,6 +337,13 @@ def render_ref(r: ET.Element) -> str:
 def parse(xml_path: Path, journal_hint: str = "", doi_hint: str = "") -> dict:
     tree = ET.parse(str(xml_path))
     root = tree.getroot()
+    strip_namespaces(root)
+
+    # 标记处于 <abstract> 子树内的 <fig>，避免把图形摘要误当作正文图
+    abstract_figs: set[int] = set()
+    for ab in root.iter("abstract"):
+        for f in ab.iter("fig"):
+            abstract_figs.add(id(f))
 
     items: list[dict] = []
     counters: Counter = Counter()
@@ -411,8 +443,10 @@ def parse(xml_path: Path, journal_hint: str = "", doi_hint: str = "") -> dict:
     for f in root.iter():
         if tag(f) != "fig":
             continue
+        if id(f) in abstract_figs:
+            continue
         label = plain(f.find("label"))
-        # 图形摘要：label 空且 id 含 undfig / 或父级是 abstract
+        # 图形摘要：label 空且 id 含 undfig / 或 fig-type=graphic
         if not label and (("undfig" in (f.get("id") or "")) or f.get("fig-type") == "graphic"):
             continue
         if not label:
@@ -467,6 +501,8 @@ def parse(xml_path: Path, journal_hint: str = "", doi_hint: str = "") -> dict:
         for f in node.iter():
             if tag(f) != "fig":
                 continue
+            if id(f) in abstract_figs:
+                continue
             label = plain(f.find("label"))
             if not label:
                 continue
@@ -518,9 +554,9 @@ def parse(xml_path: Path, journal_hint: str = "", doi_hint: str = "") -> dict:
             elif t == "sec":
                 walk_sec(ch, level + 1)
             elif t == "fig":
-                emit_figs_within(sec)
+                emit_figs_within(ch)
             elif t == "table-wrap":
-                emit_figs_within(sec)
+                emit_figs_within(ch)
             elif t == "disp-formula":
                 txt = clean(render(ch))
                 if txt:
@@ -565,34 +601,46 @@ def parse(xml_path: Path, journal_hint: str = "", doi_hint: str = "") -> dict:
                 if txt:
                     add("boxed", txt, section=cur_section())
             elif t == "fig":
-                emit_figs_within(body)
+                emit_figs_within(ch)
             elif t == "table-wrap":
-                emit_figs_within(body)
+                emit_figs_within(ch)
             elif t == "disp-formula":
                 txt = clean(render(ch))
                 if txt:
                     add("formula", txt, section=cur_section())
 
-    # 未被正文引用的图/表，补在末尾（保证不漏图）
+    # 未被正文引用的图/表，补在末尾（保证不漏图漏表）
     for no in sorted(fig_entries):
         if no not in emitted_figs:
             e = fig_entries[no]
             add("fig", e["caption"], fig=no, label=e["label"],
                 href=e["href"], section=cur_section())
             emitted_figs.add(no)
+    for no in sorted(tab_entries):
+        if no not in emitted_tabs:
+            e = tab_entries[no]
+            add("tab", e["caption"], tab=no, label=e["label"],
+                html=e["html"], section=cur_section())
+            emitted_tabs.add(no)
 
     # ---------- 文末声明（Wiley 可能没有 <back>，§10.1） ----------
-    def emit_back_sec(sec: ET.Element) -> None:
+    def emit_back_sec(sec: ET.Element, level: int = 1) -> None:
         ti = sec.find("title")
         title = clean(render(ti)) if ti is not None else ""
         if title:
+            lvl = 2 if level <= 1 else (3 if level == 2 else 4)
             section_stack.append(title)
-            add("h2", title, section=cur_section())
-        for p in sec.iter():
-            if tag(p) == "p":
-                txt = clean(render(p))
+            add(f"h{lvl}", title, section=cur_section())
+        for ch in sec:
+            t = tag(ch)
+            if t == "p":
+                txt = clean(render(ch))
                 if txt:
                     add("p", txt, section=cur_section())
+            elif t == "sec":
+                emit_back_sec(ch, level + 1)
+            elif t in ("notes", "ack"):
+                emit_back_sec(ch, level + 1)
         if title:
             section_stack.pop()
 
@@ -623,7 +671,7 @@ def parse(xml_path: Path, journal_hint: str = "", doi_hint: str = "") -> dict:
         t_en = ref_title(r)
         if t_en:
             it = add("reftitle", t_en, section="References")
-            it["ref"] = counters["ref"]      # add("ref") 后计数即该条序号
+            it["ref"] = counters["r"]        # new_id() 使用前缀 "r"，而非 "ref"
 
     # ---------- 落盘 ----------
     meta["counts"] = {
@@ -631,6 +679,7 @@ def parse(xml_path: Path, journal_hint: str = "", doi_hint: str = "") -> dict:
         "headings": sum(1 for i in items if i["type"] in ("h1", "h2", "h3", "h4")),
         "figs": sum(1 for i in items if i["type"] == "fig"),
         "tabs": sum(1 for i in items if i["type"] == "tab"),
+        "boxed": sum(1 for i in items if i["type"] == "boxed"),
         "refs": sum(1 for i in items if i["type"] == "ref"),
     }
     meta["words_body"] = sum(len(i["en"].split()) for i in items if i["type"] == "p")

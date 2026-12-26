@@ -7,9 +7,10 @@
 
 ## 已验证的实例
 
-某 Wiley 期刊论文（**无 PMCID，全程走 PDF**，4 图 72 文献）：Crossref `query.bibliographic` 命中 DOI；
-EPMC 按题名检索 hitCount=0（该刊不被 PMC 收录，永远不会有 PMCID）。页面路径全 403；
-改由**真实浏览器**打开 `pdfdirect`，从 `Cache_Data` 切出 3.1 MB / 12 页出版版，`metadata["title"]` 逐字吻合。
+Adv. Mater. Technol. 2025;10(21):e00194（Gensheimer 等，集成光学氧传感器的血管芯片，**Wiley 无 PMCID，
+全程走 PDF**，4 图 72 文献）：Crossref `query.bibliographic` 一次命中 DOI 10.1002/admt.202500194；
+EPMC 按题名检索 hitCount=0（该刊不被 PMC 收录，永远不会有 PMCID）。Wiley 三端点与特文特机构库 `/files/` 全 403；
+改由**真实 Edge** 打开 `pdfdirect`，从 `Cache_Data/f_00aa7b` 切出 3.1 MB / 12 页出版版，`metadata["title"]` 逐字吻合。
 正文用 `get_text("blocks")` 重建：192 块 → 剔噪 35 → 合并续段 → 39 段 / 5,932 词 / 4 图注 / 72 条文献。
 4 图从 PDF 内嵌对象直取（2051×1864、2051×1065、1989×2177、2051×2040），未重采样。
 产出 **39 组对照段、HTML 1.97 MB、PDF 31 页 2.36 MB，自检 9 组 ALL PASS**（正向校验用 8-gram 覆盖率 0.9991）。
@@ -18,10 +19,10 @@ EPMC 按题名检索 hitCount=0（该刊不被 PMC 收录，永远不会有 PMCI
 原文缺陷 7 组：连字符系统性丢失（lowgas / volumeto / state-ofthe-art / hiPSCderived / offthe / offwith）、
 `slape`→slab、`asses`→assess、`dH20`→dH₂O、耗氧速率公式括号与下标错乱、VSMC/vSMC 混写。
 
-某 Elsevier 系开放获取论文（**图全在 `<p>` 内**，5 图 1 表）：
-工作区无本地 PDF。EPMC 检索按 DOI 一次命中 `PMCID`，`fullTextXML` 直取 133 KB。
+Materials Today Bio 2026;39:103429（Ravi 等，肺泡芯片 + 香烟烟雾致肺血管功能障碍，**Elsevier 系，图全在 `<p>` 内**，5 图 1 表）：
+工作区无本地 PDF。EPMC 检索按 DOI 一次命中（PMID 00000000 / **PMCID PMC0000002**），`fullTextXML` 直取 133 KB。
 正文 49 段 / 8084 词 / 6 个 h2 / 15 个 h3 / 43 条参考文献 / Table 1（21×12）。
-**插图走 `ars.els-cdn.com`（新通道，见 3B）**：PII 从 `<article-id pub-id-type="pii">` 取，
+**插图走 `ars.els-cdn.com`（新通道，见 3B）**：PII 从 `<article-id pub-id-type="pii">` 取 `S2590006426006745`，
 `…-gr{n}_lrg.jpg` 直取 3059×2946 / 3059×2346 / 3415×4536 / 3061×884 / 3060×4517，与 XML 的 `image-original-width` 逐一吻合。
 **踩坑顺序值得记**：先按「PMC CDN → supplementaryFiles ZIP」取图，两次都拿到 764 px（且 ZIP 47 MB 里夹着 4 段视频），
 误以为「下载字节数与 `image-size` 一致就是原图」；直到 PIL 打印实际像素才露馅。中途还试过 bioRxiv 预印本（图被切成 267 px 碎片）、
@@ -30,19 +31,20 @@ Twente 机构库 PDF（Cloudflare 403）、PMC PDF（PoW 盾，解完一次后�
 原文缺陷 4 组：Fig.3 图注 `p = 7085`（疑 0.7085）与 `p-0.4648`（疑 `p=0.4648`）、Fig.5 图注 `(C)` 重复两次致面板字母错位、
 方法学 PCR 写 `30 min at 63 °C`（疑 30 s），正文照原文录。
 
-某免疫学期刊论文（20 页，7 图，双栏排版）：
+Molecular Therapy 2023;31(1):154–172（Xu 等，GENE1/脓毒症免疫抑制，20 页，7 图）：
 20 页正文提取约 10 万字符；7 张图分别位于第 4/5/7/9/11/13/14 页（xref 依次为 99、106、151、184、213、242、253，每页一张、图号与页序一一对应）。图片压缩到宽 1500 px、q84 后合计 2.08 MB，base64 内嵌后 HTML 2.94 MB，转 PDF 后 54 页 / 3.4 MB。产出三件套：`output/xxx.html`、`output/xxx.pdf`、`output/figures/Figure1–7.jpg`。
 
-某炎症研究论文（14 页，9 图，Springer 排版）：
+Inflammation 2025;48(1):75–88（Xiao 等，acacetin/GENE1/ALI，14 页，9 图，Springer 排版）：
 **一页多图的典型样本**——第 5 页同时含 Fig.1 与 Fig.2 两张位图，图注连续排在页底；Fig.3/4 的位图与图注同页但位图在上、图注在下。9 张位图按文档顺序与 Fig.1–9 严格对齐（另有 1 个 29×29 的期刊 logo 需剔除，判据：宽或高 < 100 px）。所有位图的 bbox 纵横比与原始像素纵横比完全一致，说明 panel 标签已烧录，直接按 bbox 渲染 clip 即可。取图用 `get_pixmap(clip=r, matrix=Matrix(3,3))`（≈216 dpi）无损 PNG，9 图合计 2.70 MB，内嵌后 HTML 3.7 MB，PDF 29 页 / 3.79 MB。**纯文字图（生存曲线、柱状图）与荧光图建议走 PNG 无损**；若图片像素尺寸很大（>3000 px 宽）再退回 JPEG q88 + 缩放 1700 px。
 
 ---
 
 ## 变更记录
 
-### 2026-12-02（C）Elsevier 路线丢摘要/题录/表格，内联文本串行
+### 2026-12-02（C）Elsevier 路线丢摘要/题录/表格，内联文本串行（Chen 2020 液面自组装丝素膜）
 
-某 Elsevier 订阅期刊论文（`10.1016/j.example.doi`，Elsevier API 取到全文 XML：26 段 / 5 图 / 2 表 / 44 文献），
+Int J Biol Macromol 2020, 156, 633–639（`10.1016/j.ijbiomac.2020.04.053`，PII S014181302032910X，
+Chen 等，液面上自组装微孔丝素膜）。Elsevier API 一次取到全文 XML（26 段 / 5 图 / 2 表 / 44 文献），
 但 `fetch_elsevier.py` 的转换层有四处系统性缺陷，一起修掉：
 
 | 症状 | 根因 | 修法 |
@@ -61,9 +63,9 @@ Twente 机构库 PDF（Cloudflare 403）、PMC PDF（PoW 盾，解完一次后�
 非 `--force` 续跑只补「缺失 id」，旧 id 会静默对上新内容（摘要位置显示成「引言」）。**动过条目顺序
 就必须 `--force` 整篇重跑**，哈希缓存命中时一样快。
 
-### 2026-12-02（B）RSC 单栏跨页版面：章节被整节丢掉、摘要与单位脚注混进引言
+### 2026-12-02（B）RSC 单栏跨页版面：章节被整节丢掉、摘要与单位脚注混进引言（Li 2023 吹泡丝膜）
 
-某 RSC 开放获取论文（`10.1039/example.doi`，CC BY）。OA 但无 PMCID，RSC 页面 403 +
+Nanoscale 2023, 15, 3796–3804（`10.1039/d2nr05490f`，CC BY）。OA 但无 PMCID，RSC 页面 403 +
 Cloudflare → 内置浏览器过验证后，`articlepdf` 302 到 `rscj.silverchair-cdn.com` 的**签名 CDN 链接**，
 该域名不过 CF，可直接用 urllib 取到 3.88 MB / 9 页原版（比走 `Cache_Data` 导出更稳，缓存里根本没落条目）。
 
@@ -79,14 +81,14 @@ Cloudflare → 内置浏览器过验证后，`articlepdf` 302 到 `rscj.silverch
 | 引言末尾混进 ESI 声明、三家单位地址、`Published on … CC-BY 4.0` | ① 块内从 `†Electronic supplementary information` 切到块尾；② 上标字母贴机构名（`aCAS Key Laboratory…`）判 affiliation-footnote；③ `Published on`/`Licensed under CC-BY` 进 NOISE_PATTERNS | 正文 2743 → 2170 字符 |
 | 作者传记侧栏挡住跨页断词（`…solu-` ｜ 传记 ｜ `tion carefully`） | `is_noise` 认 `Dr/Prof … associate professor`；`drop_bio_captions` 把压在肖像上的姓名块一起判噪 | 两段半句合成 "solution carefully" |
 | 连字 `ﬁ/ﬂ/ﬀ` 原样进正文（看着一样，搜不到） | `collect_blocks` 里 `str.maketrans` 还原 ASCII | 全篇 172 处 "film" 可检索 |
-| 封面与 `<title>` 是排版流水号 `d2xxxxxx 3796..3804 ++` | PDF metadata 命中 `\d\s*\.\.\s*\d` 时改用 Crossref 题名 | 题名恢复 |
+| 封面与 `<title>` 是排版流水号 `d2nr05490f 3796..3804 ++` | PDF metadata 命中 `\d\s*\.\.\s*\d` 时改用 Crossref 题名 | 题名恢复 |
 
 **质量面**：40 条正文/图注 42 s 译完，flags 1 条（p14 丢 `50` 上标，已手工补回 zh.json）。19 项断言
 18 PASS / 1 WARN（58 条文献中文题目缺，RSC 原文本身不带题名，不猜）/ 0 FAIL。
 
 ### 2026-12-02（PDF 降级路线大修：图内标注、首页丢失、文献压坨、元信息全空）
 
-**事故**：验收一篇 Springer 双栏 PDF 样本时指出「少了期刊名、年份和 IF，中间还有一大段
+**事故**：主人验收 #17「静电纺 SF/PLLA 支架」时指出「少了期刊名、年份和 IF，中间还有一大段
 乱七八糟」。查下来不是翻译问题，全是 `parse_pdf.py` 的判定缺陷：
 
 1. 图内分幅字母 `A/B/C`、坐标轴刻度 `0 0.7 0.8 …`、轴标题 `Strain (%)`、图内标注
@@ -120,8 +122,8 @@ Cloudflare → 内置浏览器过验证后，`articlepdf` 302 到 `rscj.silverch
 
 | 篇 | 修前 | 修后 |
 |---|---|---|
-| 样本 A（Springer 双栏 PDF） | 129 条含 46 条图内噪声、无刊名年份、文献 3 坨、首段半句 | 33 段 / 23 标题 / 7 图 / 42 文献；来源行完整带 IF · 年份 · DOI |
-| 样本 B（Wiley PDF） | 191 条 / 135 段 / 46 标题 / 8 图 / 0 文献 / 无元信息 | 59 段 / 31 标题（2.1–2.12、3.1–3.10 全）/ 7 图 / 2 表 / 68 文献；来源行完整带刊名 · 年份 · DOI |
+| #17 静电纺 SF/PLLA（Tissue Eng Regen Med 2016） | 129 条含 46 条图内噪声、无刊名年份、文献 3 坨、首段半句 | 33 段 / 23 标题 / 7 图 / 42 文献；来源行 `IF 4.1 · 2016 · DOI 10.1007/s13770-016-9099-9` |
+| #13 丝素-PVA（ChemistrySelect 2026, Wiley） | 191 条 / 135 段 / 46 标题 / 8 图 / 0 文献 / 无元信息 | 59 段 / 31 标题（2.1–2.12、3.1–3.10 全）/ 7 图 / 2 表 / 68 文献；来源行 `ChemistrySelect · 2026 · DOI 10.1002/slct.73599` |
 
 **新增铁律 5**：PDF 路线的结构问题一律回解析器修，不许手改 `content.json`。判据与三条核对
 （`[SRC]` 有刊名年份、`[COUNTS] refs` 对得上、成品目录无非章节条目）写进 SKILL.md。
@@ -137,12 +139,12 @@ Cloudflare → 内置浏览器过验证后，`articlepdf` 302 到 `rscj.silverch
 | 新增分诊文档 | 判断链（DOI → Unpaywall 挖 PMCID → 试 fullTextXML）、两条路线的完整命令、缓存导出、合法边界、与其它 skill 的分工 | `references/fulltext-acquisition.md` |
 | 内置浏览器路线 | 本机能过 Wiley 的 Cloudflare 且带机构登录态；**不要点 DOWNLOAD**（弹 Windows 另存为，浏览器操控够不着系统窗口），改点 SAVE FOR OFFLINE READING，再从 `Cache_Data/f_0000xx` 导出并校验页数 | `fulltext-acquisition.md` 路线 B |
 | 修正第 11 节 | 原「真浏览器 + 缓存取件」只写了 Edge，补注内置浏览器更省事，并指向新文档 | `parsing.md` §11 |
-| 新增 `scripts/fetch_jats.py` | DOI/PMID/PMCID → `article.xml` + `supp/` + `output/figures/figN.jpg` 一条命令。PMCID 四级兜底（idconv → EPMC search → esummary → Unpaywall）；退出码 2/3 分别对应「无 PMCID」「未进开放全文」，直接转路线 B。实测 OA 样本：idconv 命中 PMCID，XML 82.7 KB，ZIP 12 文件，6 图按图号落位，`parse_jats.py` 解析出 39 段 / 6 图 / 26 文献 | `scripts/fetch_jats.py` |
-| 新增路线 A′：Springer 直连 | `10.1007/*` 无 Cloudflare，机构权限按**出口 IP** 给（页面写 `Access provided by <机构名>`，右上角仍 `Log in`），故 `https://link.springer.com/content/pdf/{DOI}.pdf` 一条 HTTP 请求即可，桌面 UA 足够。实测四类全 200 + `application/pdf`：订阅 Research 文 7,095,784 B/17 页、protocol 章节 841,397 B（页标 "preview of subscription content"）、书章节 660,552 B、OA 对照 2,031,979 B。拿到的是原版，与浏览器缓存条目字节数一致。**换网络退化返回 HTML，存文件前先看 `content-type`** | `fulltext-acquisition.md` 路线 A′、`SKILL.md` 第 0 步 |
-| 新增 B2：原生 PDF 查看器站点 | `SAVE FOR OFFLINE READING` 只有 Wiley 定制阅读器有。其余站（Chromium 原生查看器）**别点 Download PDF**，改 `tab_goto` 到 PDF 直链让其在查看器渲染（出现 `1 / 17` 页码即成功，不弹下载框），再从 `Cache_Data` 取件。缓存会**累积旧条目**（同期还躺着 Wiley 的 `f_0000dd`），取件须按 `%PDF-` 头 + 字节数 + 页数认，不能只看 mtime | `fulltext-acquisition.md` 路线 B2 |
-| 新增路线 A″：Wiley TDM API + `scripts/fetch_wiley_tdm.py` | **推翻旧结论「Wiley 必须用浏览器」**。页面路径（`pdfdirect`/`pdf`/`epdf`）裸请求确实全 403 "Just a moment..."，但官方 TDM 域名 `api.wiley.com/onlinelibrary/tdm/v1/articles/{DOI}` **不经过 Cloudflare**（`server: None`），header `Wiley-TDM-Client-Token` 一行即可。实测多篇 / 多刊全 200 + `application/pdf`，与浏览器离线版**字节数一致、首页文本完全相同**（原版非重打包）。无 token → 400；任意非空 GUID 亦通（服务端仅校验存在性），但正式使用应申请真 token。权限按出口 IP | `fulltext-acquisition.md` 路线 A″、`SKILL.md` 第 0 步、`pipeline.md`、`scripts/fetch_wiley_tdm.py` |
-| 修正分诊表述 | 「非 OA 走内置浏览器」已被证伪：Springer（IP 直连）与 Wiley（TDM API）都能纯 HTTP，浏览器只剩 RSC/部分 Atypon 这类既无直连又无 TDM 接口的站 | `SKILL.md`、`fulltext-acquisition.md` |
-| 新增路线 E：Elsevier 官方 API + `scripts/fetch_elsevier.py` | `api.elsevier.com/content/article/pii/{PII}?httpAccept=text/xml` + `X-ELS-APIKey`，**纯 HTTP、不过 Cloudflare**；有 entitlement 时**默认 view 就返回全文**（不必 `view=FULL`）。返回 Elsevier 自有 **JA DTD**，脚本转成 JATS 兼容并**按 `<float-anchor refid>` 把图插回原段落之后**，图从 `ars.els-cdn.com` 下 `_lrg` 原图。实测订阅长文（32 节 / 127 段 / 11 图 / 5 表 / 175 文献）：`parse_jats` 完整还原正文、标题、图表与全部文献，图号一一对应。**这是四家里唯一直接拿到结构化全文 XML 的**，底本质量优于 PDF（`--source jats`）。坑：无 key→400、key 无效→503（不是 401）、`application/pdf` 一律 406（该 API 永不给 PDF）、无 entitlement 只回 1.8 KB 题录 | `fulltext-acquisition.md` 路线 E、`SKILL.md` 第 0 步、`pipeline.md`、`scripts/fetch_elsevier.py` |
+| 新增 `scripts/fetch_jats.py` | DOI/PMID/PMCID → `article.xml` + `supp/` + `output/figures/figN.jpg` 一条命令。PMCID 四级兜底（idconv → EPMC search → esummary → Unpaywall）；退出码 2/3 分别对应「无 PMCID」「未进开放全文」，直接转路线 B。实测 10.1186/s12950-020-00266-0：idconv 命中 PMC0000003，XML 82.7 KB，ZIP 12 文件，6 图按图号落位，`parse_jats.py` 解析出 39 段 / 6 图 / 26 文献 | `scripts/fetch_jats.py` |
+| 新增路线 A′：Springer 直连 | `10.1007/*` 无 Cloudflare，机构权限按**出口 IP** 给（页面写 `Access provided by your institution`，右上角仍 `Log in`），故 `https://link.springer.com/content/pdf/{DOI}.pdf` 一条 HTTP 请求即可，桌面 UA 足够。实测四类全 200 + `application/pdf`：订阅 Research 文 7,095,784 B/17 页、protocol 章节 841,397 B（页标 "preview of subscription content"）、书章节 660,552 B、OA 对照 2,031,979 B。拿到的是原版，与浏览器缓存条目字节数一致。**换网络退化返回 HTML，存文件前先看 `content-type`** | `fulltext-acquisition.md` 路线 A′、`SKILL.md` 第 0 步 |
+| 新增 B2：原生 PDF 查看器站点 | `SAVE FOR OFFLINE READING` 只有 Wiley 定制阅读器有。其余站（Chromium 原生查看器）**别点 Download PDF**，改 `tab_goto` 到 PDF 直链让其在查看器渲染（出现 `1 / 17` 页码即成功，不弹下载框），再从 `Cache_Data` 取件。缓存会**累积旧条目**（同期还躺着 Wiley 的 `f_0000dd`），取件须按 `%PDF-` 头 + 字节数 + 页数认，不能只看 mtime | `fulltext-acquisition.md` 路线 B2、`browser-fulltext-fetch/references/AI agent-内置浏览器.md` |
+| 新增路线 A″：Wiley TDM API + `scripts/fetch_wiley_tdm.py` | **推翻旧结论「Wiley 必须用浏览器」**。页面路径（`pdfdirect`/`pdf`/`epdf`）裸请求确实全 403 "Just a moment..."，但官方 TDM 域名 `api.wiley.com/onlinelibrary/tdm/v1/articles/{DOI}` **不经过 Cloudflare**（`server: None`），header `Wiley-TDM-Client-Token` 一行即可。实测 6 篇 / 2 刊全 200 + `application/pdf`；`adhm.202401843` 返回 4,572,180 B / 23 页，与浏览器离线版**字节数一致、首页文本完全相同**（原版非重打包）。无 token → 400；任意非空 GUID 亦通（服务端仅校验存在性），但正式使用应申请真 token。权限按出口 IP | `fulltext-acquisition.md` 路线 A″、`SKILL.md` 第 0 步、`pipeline.md`、`scripts/fetch_wiley_tdm.py` |
+| 修正分诊表述 | 「非 OA 走内置浏览器」已被证伪：Springer（IP 直连）与 Wiley（TDM API）都能纯 HTTP，浏览器只剩 RSC/部分 Atypon 这类既无直连又无 TDM 接口的站 | `SKILL.md`、`fulltext-acquisition.md`、`browser-fulltext-fetch/SKILL.md` |
+| 新增路线 E：Elsevier 官方 API + `scripts/fetch_elsevier.py` | `api.elsevier.com/content/article/pii/{PII}?httpAccept=text/xml` + `X-ELS-APIKey`，**纯 HTTP、不过 Cloudflare**；有 entitlement 时**默认 view 就返回全文**（不必 `view=FULL`）。返回 Elsevier 自有 **JA DTD**，脚本转成 JATS 兼容并**按 `<float-anchor refid>` 把图插回原段落之后**，图从 `ars.els-cdn.com` 下 `_lrg` 原图。实测 `10.1016/j.example.2026.000001`：32 节 / 127 段 / 11 图 / 5 表 / 175 文献，11 图全下成功；`parse_jats` 产出 69 段正文 / 32 标题 / 175 文献 / 11,356 词，图号 1←gr1…11←gr11 全对。**这是四家里唯一直接拿到结构化全文 XML 的**，底本质量优于 PDF（`--source jats`）。坑：无 key→400、key 无效→503（不是 401）、`application/pdf` 一律 406（该 API 永不给 PDF）、无 entitlement 只回 1.8 KB 题录 | `fulltext-acquisition.md` 路线 E、`SKILL.md` 第 0 步、`pipeline.md`、`scripts/fetch_elsevier.py` |
 | 新增「出版社速查」表 + CUP 直连 | 用 Crossref `link` 字段反查 13 家出版社，逐一实测：**能纯 HTTP 的只有 4 家**——Elsevier（XML）、Wiley（TDM）、Springer/BMC（content/pdf）、**CUP**（`cambridge.org/core/services/aop-cambridge-core/content/view/{PII}`，3/3 全 200，含 2025–2026 新文）。BMJ/HighWire syndication → 403（需机构 IP 登记）；Nature `.pdf` → 返回 HTML；RSC / T&F / OUP / Science / ACS / ASM 全 403 CF；SAGE 连接超时。方法论：`api.crossref.org/prefixes/{prefix}/works?select=DOI,link`，指向 `api.*` 的才是接口，指向 `.../doi/pdf/...` 的只是普通链接 | `fulltext-acquisition.md`「出版社速查」、路线 A′、`SKILL.md` 第 0 步 |
 
 ### 2026-11-21（成品形态三条硬要求：标题双语、期刊 IF、引用双向跳转）
@@ -177,7 +179,7 @@ Cloudflare → 内置浏览器过验证后，`articlepdf` 302 到 `rscj.silverch
 | **术语库路径改由 config 驱动** | 原先 `GLOSSARY_DIR` 与 `--domain` 默认值都硬编码，`config.glossary.dir` / `default_domain` 写了也没人读（死配置）。改为读 config，相对路径按 skill 根目录解析；`compare_arms.py` 的 `DEFAULT_GLOSSARY` 同源 | `glossary.py`、`compare_arms.py` |
 | **修 `in vitro` / `in vivo` 抽不到** | bigram 抽词时首词命中停用词就整对丢弃，而 `in` 在 STOP 表里，导致这对最高频术语每篇都被漏掉。加 `BIGRAM_ALLOW` 白名单（in vitro/in vivo/ex vivo/in situ/in silico…），并把分词下限放宽到 2 字符 | `glossary.py` |
 | **修 `count` 语义** | 原实现对已存在条目只改 `zh`/`mode`，`count` 恒为 1、无变化也 `version++`，`--prune` 因「count 恒 ≥1」成了死代码。改为：按篇名去重累加 `count`、记 `first_seen`/`last_seen`、无变更不推版本；`--prune` 配合 `--prune-min`（默认 2）真正可删单篇自动条目 | `glossary.py` |
-| **修术语注入静默失效（两处）** | ① 文档示例写相对路径 `glossary\<domain>.json`，在文献工作区 cwd 下直接 `glossary=0`，不报错；现按 skill 根目录兜底，缺失时打 `[WARN]`。② `run_all.py` 不传 `--glossary` 时完全不注入；现默认指向 config 里的内置库绝对路径 | `local_translate.py`、`run_all.py`、`pipeline.md` |
+| **修术语注入静默失效（两处）** | ① 文档示例写相对路径 `glossary\default.json`，在文献工作区 cwd 下直接 `glossary=0`，不报错；现按 skill 根目录兜底，缺失时打 `[WARN]`。② `run_all.py` 不传 `--glossary` 时完全不注入；现默认指向 config 里的内置库绝对路径 | `local_translate.py`、`run_all.py`、`pipeline.md` |
 | **模型单一化为 7B** | 清理掉未使用的备用大模型角色与其全部文档/注释/日志，配置里只保留 `mt7b` 一个角色；`translate.role` 固定 `mt7b`，`--role` 仍可覆盖 | `config.json`、`pipeline.md`、`SKILL.md`、`compare_arms.py`、`local_translate.py` |
 | **显存验证方法入库** | 本机是 AMD RX 9070 XT + Vulkan，没有 `nvidia-smi`。改用 Windows 性能计数器：`typeperf "\GPU Adapter Memory(*)\Dedicated Usage"` 采总量曲线，`\GPU Process Memory(pid_N_*)\Dedicated Usage` 读单个 `llama-server` 进程；再用 `http://127.0.0.1:9931/props` 的 `model_path` 反查端口上到底是哪个 gguf。实测加载 7B 后专用显存 +6.7 GB，服务 terminate 后回落 | 本节 |
 
@@ -192,7 +194,7 @@ Cloudflare → 内置浏览器过验证后，`articlepdf` 302 到 `rscj.silverch
 | **图区 CSS 改版（用户认可的版式）** | 废除出血宽图（`min(1160px,96vw)` + `translateX(-50%)`）与「外框 + 左色条 + 圆角」的卡片感；改为图在栏内满宽、无边框无背景，仅图注顶部 1px 分隔线。`figcaption .lbl/.cnum` 统一蓝色粗体；英文段（`.para .en`）改浅灰底块、段间点线收口 | `assets/bilingual.css` |
 | **交付前多三条图相关断言** | ①逐图打印「图前那一段中文」核对位置；②base64 解码验 `\xff\xd8`（长度对但图裂开只有这条能发现）；③`id="figN"` 与 `href="#figN"` 成对，锚点不悬空 | 第 6 步 + 第 4.5 节 (4) |
 
-**实例**：5 篇高 IF 英文文献全译本（232 段 / 3.2 万英文词 / 32 图）。
+**实例**：COC/COP 器官芯片 5 篇 IF≥9 文献全译本（232 段 / 3.2 万英文词 / 32 图）。
 01 *Nat Commun* 与 05 *Microsyst Nanoeng* 走 Springer 高清通道（1783–2054 / 1522–1922 px）；02–04 *Adv Healthc Mater* 三条路全 403 或无高清，止步于 PMC 的 541–793 px。
 合计 5.8 MB 图片、HTML 0.7–4.0 MB（01 篇最大）；`extract_figs` 旧参数下这 32 张会被统一拉成 1700 px、体积翻倍且小图发虚。
 
@@ -265,7 +267,7 @@ HTML 34.6 MB + PDF 43.5 MB），交付 `output/必读文献中英对照/`（含 
    **即使 EPMC 检索（`search?query=DOI:"…"`）命中为 0，只要拿到 PMCID 就能直取** ——
    新文章在 EPMC 索引滞后是常态，别因为 search 返回空就放弃。
    PMCID 从 Unpaywall 的 `oa_locations[].url` 里挖（形如
-   `https://pmc.ncbi.nlm.nih.gov/articles/PMC13153652/`）。
+   `https://pmc.ncbi.nlm.nih.gov/articles/PMC0000001/`）。
    实测 Elsevier gold OA 的其他直链**全部不可用**：机构库 bitstream 403、
    ScienceDirect `pdfft?isDTMRedir=true&download=true` 403、nature/springer/embo 端点 404；
    `pmc.ncbi.nlm.nih.gov` 页面本身能取到 HTML 但解析成本高。
@@ -301,8 +303,8 @@ HTML 34.6 MB + PDF 43.5 MB），交付 `output/必读文献中英对照/`（含 
 | 补「一页多图」图号判定 | 原第 2 步只写「多数期刊每张 Figure 独占一页」，遇到 Springer 把 2 张图 + 多条图注挤在一页时会失效。新增「位图文档顺序 ↔ Fig.N 编号顺序对齐 + 图注页交叉校验」的判定流程，以及剔除期刊 logo 的判据（宽或高 < 100 px） | SKILL.md 第 2 步 |
 | 补「纵横比自检」 | 用 image block 的 `bbox 宽高比 vs width/height 宽高比`判断整幅图是否就是这一张位图（panel 标签是否已烧录），决定走 clip 渲染还是叠加矢量层 | SKILL.md 第 2 步 |
 | 补 print 两个坑 | ① 侧栏目录被窄屏媒体查询（A4 宽约 816 px 命中 `max-width:1440px`）在打印时隐藏，需在靠后的 `@media print` 里以同特异性规则救回并改 static + 双列；② 首屏长块（如整个 `.abstract`）整块 `break-inside:avoid` 会被推到第 2 页、首页留半页空白，需单独放开为 `auto` | SKILL.md 第 7 步 |
-| 新增 Springer 排版实例 | 记录 14 页 / 9 图案例的位图对齐、取图参数与体积 | SKILL.md 已验证的实例 |
-| venv 会被回收 | 原写「Python 用隔离环境 …（已装 pymupdf、pillow）」。实测该 venv 在会话之间被清空，直接调用报 exit 127。补探测命令、重建步骤，并说明纯标准库步骤可直接用系统 Python 3.10+ | SKILL.md 本机环境节 |
+| 新增 Springer 排版实例 | 记录 Inflammation 期刊 14 页 / 9 图案例的位图对齐、取图参数与体积 | SKILL.md 已验证的实例 |
+| venv 会被回收 | 原写「Python 用隔离环境 …（已装 pymupdf、pillow）」。实测该 venv 在会话之间被清空，直接调用报 exit 127。补探测命令、重建步骤，并说明纯标准库步骤可直接用托管版本 `<python-dir>/python.exe` | SKILL.md 本机环境节 |
 | 新增第 8 步：示意图导出位图 | 新增「结果/方法总结成流程图 → SVG + 3 倍 PNG」的完整做法（Chrome headless 截图、`--force-device-scale-factor`、CSS 变量补齐、ASCII 临时目录） | SKILL.md 第 8 步 |
 | 版式必须先对齐载体 | 默认出竖版被用户退回（PPT 是 16:9）。补「载体 → 画布 → 版式」对照表、横版泳道布局的坐标经验、节点卡内文字垂直居中的算法 | SKILL.md 第 8 步 |
 | 汇报版只写结论 | 用户要求「不要展示具体数据，只展示结论」。补「汇报版 / 精读版」两种内容层级，并说明改版只需替换文字、骨架坐标不动 | SKILL.md 第 8 步 |
@@ -334,4 +336,4 @@ HTML 34.6 MB + PDF 43.5 MB），交付 `output/必读文献中英对照/`（含 
 | 修掉一个真 bug | `build_html.py` 原先在**替换完之后**再扫描残留占位符，而 `bilingual.css` 的注释里写着 `__CSS__` 字样，导致每次都误报 `unresolved placeholders: ['__CSS__']` 并中断构建。改为记录「part 文件里声明过的 token」再与「实际填过的 token」求差集 | `scripts/build_html.py` |
 | 新增回归自测 | `scripts/smoke_test.py`：一键跑通 build 并断言关键不变量。上面那个 bug 就是它第一次运行抓出来的 | `scripts/smoke_test.py` |
 
-默认偏好约定：**插图不加背景**；**中英对照默认上下对照**。
+用户级偏好的两条（已记入 `~/<agent-dir>/project notes`）：**插图不加背景**；**中英对照默认上下对照**。

@@ -67,6 +67,16 @@ def find(node, name):
     return None
 
 
+def find_direct(node, name):
+    """只在直接子节点中查找，避免 <section> 偷走子节标题或图注偷走内部标签。"""
+    if node is None:
+        return None
+    for ch in node:
+        if lname(ch) == name:
+            return ch
+    return None
+
+
 def find_all(node, name):
     return [e for e in node.iter() if local(e.tag) == name]
 
@@ -174,8 +184,8 @@ def para_to_p(para):
 
 def fig_to_jats(fig, pii=None):
     fid = fig.get("id") or ""
-    label = text_of(find(fig, "label"))
-    cap = find(fig, "caption")
+    label = text_of(find_direct(fig, "label"))
+    cap = find_direct(fig, "caption")
     if not label or cap is None:
         return None
     out = ET.Element("fig", {"id": fid})
@@ -200,8 +210,8 @@ def fig_to_jats(fig, pii=None):
 
 def table_to_jats(tbl):
     tid = tbl.get("id") or ""
-    label = text_of(find(tbl, "label"))
-    cap = find(tbl, "caption")
+    label = text_of(find_direct(tbl, "label"))
+    cap = find_direct(tbl, "caption")
     out = ET.Element("table-wrap", {"id": tid})
     ET.SubElement(out, "label").text = label or ""
     c = ET.SubElement(out, "caption")
@@ -214,7 +224,7 @@ def table_to_jats(tbl):
     # 表格主体：转成 JATS/CALS 通用的 tr/td，并把 CALS 的合并信息翻成 rowspan/colspan
     # （`morerows="1"` → rowspan=2，`namest/nameend` 按 colspec 顺序算 colspan）。
     # 之前直接沿用 `row/entry`，parse_jats 的 render_table_html 不认，表格一律渲染成空。
-    tg = find(tbl, "tgroup")
+    tg = find_direct(tbl, "tgroup") or find(tbl, "tgroup")
     if tg is not None:
         colnames = [c.get("colname") for c in find_all(tg, "colspec")]
         cidx = {n: i + 1 for i, n in enumerate(colnames) if n}
@@ -228,7 +238,10 @@ def table_to_jats(tbl):
                         if lname(cell) not in ("entry", "td", "th"):
                             continue
                         e = ET.SubElement(r, "td")
-                        rs = int(cell.get("morerows") or 0) + 1
+                        try:
+                            rs = int(str(cell.get("morerows") or "0").strip() or 0) + 1
+                        except ValueError:
+                            rs = 1
                         if rs > 1:
                             e.set("rowspan", str(rs))
                         ns_, ne = cell.get("namest"), cell.get("nameend")
@@ -239,11 +252,11 @@ def table_to_jats(tbl):
 
 
 def ref_to_jats(br):
-    label = text_of(find(br, "label"))
+    label = text_of(find_direct(br, "label"))
     src = find(br, "source-text")
     body = text_of(src)
     if not body:
-        body = text_of(find(br, "reference"))
+        body = text_of(find_direct(br, "reference") or find(br, "reference"))
     if not body:
         return None
     out = ET.Element("ref", {"id": br.get("id") or ""})
@@ -363,10 +376,11 @@ def build_jats(raw_root):
 
     # ---- body
     body = ET.SubElement(article, "body")
+    emitted_pool_ids: set[str] = set()
 
     def emit_section(se, parent):
         out = ET.SubElement(parent, "sec")
-        st = find(se, "section-title")
+        st = find_direct(se, "section-title")
         if st is not None:
             ET.SubElement(out, "title").text = text_of(st)
         for ch in se:
@@ -375,22 +389,33 @@ def build_jats(raw_root):
                 p = para_to_p(ch)
                 if p is not None:
                     out.append(p)
-                # 处理图锚点：把对应图表挂在该段之后
+                # 处理图锚点：把对应图表挂在该段之后（按 refid 去重，防重复 append）
                 for an in ch.iter():
                     if local(an.tag) == "float-anchor":
                         rid = an.get("refid") or ""
-                        if rid in pool:
+                        if rid in pool and rid not in emitted_pool_ids:
                             out.append(pool[rid])
+                            emitted_pool_ids.add(rid)
             elif name == "section":
                 emit_section(ch, out)
             elif name == "figure":
+                fid = ch.get("id") or ""
+                if fid and fid in emitted_pool_ids:
+                    continue
                 j = fig_to_jats(ch)
                 if j is not None:
                     out.append(j)
+                    if fid:
+                        emitted_pool_ids.add(fid)
             elif name == "table":
+                tid = ch.get("id") or ""
+                if tid and tid in emitted_pool_ids:
+                    continue
                 j = table_to_jats(ch)
                 if j is not None:
                     out.append(j)
+                    if tid:
+                        emitted_pool_ids.add(tid)
 
     sections = find(body_el, "sections")
     if sections is not None:
@@ -442,34 +467,65 @@ def build_jats(raw_root):
 
 
 # ---------------------------------------------------------------- 取图
+def _main_fig_no(label: str) -> int | None:
+    """只匹配主图号（如 Fig. 1 / Figure 2），跳过补充图（Fig. S1）与 Scheme。"""
+    m = re.match(r"^\s*(?:fig(?:ure)?\.?)\s*(\d+)\b", label or "", re.I)
+    return int(m.group(1)) if m else None
+
+
 def fetch_figs(pii: str, article, outdir: str, timeout: int) -> tuple[int, int]:
     figdir = os.path.join(outdir, "output", "figures")
     os.makedirs(figdir, exist_ok=True)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     ok = fail = 0
     for fig in [e for e in article.iter() if local(e.tag) == "fig"]:
-        label = text_of(find(fig, "label"))
-        m = re.search(r"(\d+)", label or "")
-        if not m:
+        label = text_of(find_direct(fig, "label"))
+        n = _main_fig_no(label)
+        if n is None:
             continue
-        n = int(m.group(1))
-        url = CDN % (pii, n)
-        dst = os.path.join(figdir, "fig%d.jpg" % n)
-        if os.path.exists(dst) and os.path.getsize(dst) > 10240:
+        # 优先使用 XML 中提取出的 locator（如 ga1 / gr1a / fx1），回退到 -gr{n}_lrg.jpg
+        g = find_direct(fig, "graphic")
+        loc = (g.get(XLINK_HREF) or "").strip() if g is not None else ""
+        candidates = []
+        if loc:
+            loc_clean = os.path.splitext(os.path.basename(loc))[0]
+            for suf in ("_lrg.jpg", "_lrg.png", ".jpg", ".png"):
+                candidates.append(f"https://ars.els-cdn.com/content/image/1-s2.0-{pii}-{loc_clean}{suf}")
+        candidates.append(CDN % (pii, n))
+        # 已有合格缓存（jpg 或 png，阈值与写入一致 >=5120）则跳过
+        cached = any(
+            os.path.exists(os.path.join(figdir, f"fig{n}.{ext}"))
+            and os.path.getsize(os.path.join(figdir, f"fig{n}.{ext}")) >= 5120
+            for ext in ("jpg", "png")
+        )
+        if cached:
             ok += 1
             continue
-        req = urllib.request.Request(url, headers={
-            "User-Agent": UA, "Referer": "https://www.sciencedirect.com/"})
-        try:
-            with opener.open(req, timeout=timeout) as r:
-                data = r.read()
-            if len(data) < 5120 or not data[:2] == b"\xff\xd8":
-                fail += 1
+        saved = False
+        for url in candidates:
+            req = urllib.request.Request(url, headers={
+                "User-Agent": UA, "Referer": "https://www.sciencedirect.com/"})
+            try:
+                with opener.open(req, timeout=timeout) as r:
+                    data = r.read()
+                if len(data) < 5120:
+                    continue
+                if data[:2] == b"\xff\xd8":
+                    ext = "jpg"
+                elif data[:8] == b"\x89PNG\r\n\x1a\n":
+                    ext = "png"
+                else:
+                    continue
+                dst = os.path.join(figdir, f"fig{n}.{ext}")
+                with open(dst, "wb") as f:
+                    f.write(data)
+                saved = True
+                break
+            except Exception:
                 continue
-            with open(dst, "wb") as f:
-                f.write(data)
+        if saved:
             ok += 1
-        except Exception:
+        else:
             fail += 1
     return ok, fail
 

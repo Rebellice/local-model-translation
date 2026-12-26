@@ -77,8 +77,8 @@ def main():
             if not m:
                 continue
             num = m.group(1)
-            # 同号优先 jpg（旧行为），png 仅在无 jpg 时采用
-            if num not in by_num or p.lower().endswith(".jpg"):
+            # 同号多格式并存时，优先取最新修改的文件（避免新 PNG 无法覆盖旧 JPG）
+            if num not in by_num or os.path.getmtime(p) > os.path.getmtime(by_num[num]):
                 by_num[num] = p
 
     embedded = []

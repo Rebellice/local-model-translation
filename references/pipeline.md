@@ -9,7 +9,7 @@
 
 ```
 python scripts/run_all.py --workspace <ws> --input article.xml --source jats ^
-    --title "标题_中英对照.html" --pmcid PMC0000000 --doi 10.1002/example.doi --to translate
+    --title "标题_中英对照.html" --pmcid PMC0000000 --doi 10.1002/xxxx --to translate
 ```
 
 跑到 translate 为止：解析 → 取图 → `agent_translate.py prepare` 出任务。
@@ -36,18 +36,22 @@ PDF 路线把 `--source jats` 换成 `--source pdf`，`--input` 给 PDF 路径�
 | 7 | `build_html.py <skill_dir> <ws> "标题_中英对照.html" --parts-dir <ws>\_tmp\auto` | `output/*.html` |
 | 8 | `qa_check.py --workspace <ws> --stage all` | 19 项断言，**exit=0 才可交付** |
 
-命令前缀统一为 `python "<skill>\scripts\"`（也可换成自己的 Python 3.10+ 绝对路径；`parse_pdf.py` 与 `smoke_test.py` 需安装 `pymupdf`）。
+命令前缀统一为 `"python" "<skill>\scripts\"`。
 
 ### agent 翻译交接细则（重要）
 
-- 任务文件 `_tmp/agent_work/tasks/<id>.txt`（多块时 `<id>_c<k>.txt`）头部是给 agent 的指令
-  （规则 + 术语参照），正文是待翻英文。**译文写到 `outputs/<同名>.txt`，UTF-8，只写译文**。
-- `plan.json` 记录每个 id 对应哪些块、注入了哪些术语；缓存命中（`.translate_cache.json`）的
-  id 在 prepare 阶段直接复用，不会重复出现在任务里。
-- 断点续传：ingest 只收 outputs 里已有的文件，缺的报 `[MISS]`；补齐后重跑 ingest 即可。
+- **单一低 token `batch` 分卷架构**：
+  - `prepare` 先走 `tm_and_mask.py`（固定标题字典 / 模板槽位 / 句级 `glossary/tm.jsonl` 零 token 直接命中），再对值得保护且语序无关的原子（`10<sup>6</sup>`、`2<sup>-ΔΔCt</sup>`、`CO<sub>2</sub>`、多引用/区间引用 `[1–3]`、URL/DOI/Email）做保守占位符 Masking（纯 ASCII `{{1}}` `{{2}}`…，按左到右顺序编号，跳过单条 `[1]`）。
+  - 剩余项输出到 `_tmp/agent_work/batches/`：
+    - `glossary_sheet.md`：本篇命中且去重的术语表（全篇只读 1 次）。
+    - `short_batch.tsv`：短标题/文献题名/短图注 → 译为 `batches/short_batch_out.tsv`（`id<TAB>中文`）。
+    - `batch_01.md`…`batch_XX.md`：正文分卷（默认每卷 ≤14,000 字符；单段 >4,500 字符才切块）→ 译为 `batches/batch_XX_out.md`（每块用 `<<<id>>>` 独占一行分隔）。
+  - 若宿主支持无状态子代理，可每卷派一个独立子代理并行翻（彻底消除多轮 $O(T^2)$ 上下文累积）。
+  - `ingest` 自动执行：还原占位符（`mask_broken` 会生成 `retry_batch.md`）→ `auto_repair.py` 确定性后修复（记录 `_tmp/auto_repair_log.json`）→ 写入 `zh.json` / `translate_report.json` / 句级 TM 沉淀。
+- `plan.json` 记录 masks、每条 chunks 与零 token/缓存状态。
 - **动过条目顺序就必须 `--force` 整篇重跑**：`zh.json` 按 item id 存，往正文前面插条目
-  （如补摘要）会让所有 id 顺移，旧 id 会静默对上新内容。哈希缓存命中时重跑一样快。
-- `ingest` 会给每段算确定性 flags（空段/长度比/照抄/截断/英文残留/术语丢失/数字丢失/合并），
+  （如补摘要）会让所有 id 顺移，旧 id 会静默对上新内容。哈希缓存与 TM 命中时重跑一样快。
+- `ingest` 会给每段算确定性 flags（空段/长度比/照抄/截断/英文残留/术语丢失/数字丢失/占位符损坏/SEM-SD 风险/合并），
   写进 `translate_report.json`，供 refine 与校对使用。
 
 ### 术语注入三档
@@ -56,7 +60,7 @@ PDF 路线把 `--source jats` 换成 `--source pdf`，`--input` 给 PDF 路径�
 - `--mode slice`：按段只注入命中的 3–5 条（避免全量块稀释注意力）
 
 术语库位置由 `config.json` → `glossary.dir` + `glossary.default_domain` 决定，默认
-`glossary/default.json`（空模板，可按研究方向另建 `glossary/<domain>.json` 跨篇累积）；`source=manual` 的条目永不被自动流程覆盖。
+`glossary/default.json`，跨篇累积；`source=manual` 的条目永不被自动流程覆盖。
 
 - 路径写相对值时按 **skill 根目录** 解析，不再受 cwd 影响；文件读不到会打 `[WARN] ... 本次裸翻`。
 - `run_all.py` 不传 `--glossary` 时也会自动注入内置库（绝对路径），不必每次手写。
@@ -151,8 +155,7 @@ PDF 路线跑完先看 `[SRC]`、`[COUNTS] refs`、成品目录三处，再进�
 - `scripts/journal_if.py`：维护上一行那张表。`audit --workspace <ws>` 查本文期刊是否已收录，
   `add --name "全称" --if 12.3 --alias "缩写"` 写回库，`list` 查看。<br>
   库是**跨篇共享**的：每篇收尾确认一次，后面同刊自动带 IF 徽标。
-- 翻译规则与术语块：**内联在** `scripts/agent_translate.py` 的 `render_task_file()` 里
-  （规则头 + 术语块 + 单位约束），没有独立的 prompts 目录；改措辞直接改那个函数。
+- 翻译规则与术语块：**内联在** `scripts/agent_translate.py` 的 `_write_batch_files()` 里（`glossary_sheet.md` + 极简分卷头），没有独立的 prompts 目录；改措辞直接改那个函数。
 - `glossary/<domain>.json`：跨篇持久术语库。`source=manual` 条目不会被自动流程覆盖。
 - `scripts/normalize.py`：**纯标准库**清洗层。连字、断行连字符、希腊形近字探测、悬空变音符号
   （`Eichmu¨ ller`）、控制字符（`\x01`+g→ğ）、切句、切块、CLR/THR/ELR 计算。§9 的规则全在这里。
@@ -169,12 +172,12 @@ PDF 路线跑完先看 `[SRC]`、`[COUNTS] refs`、成品目录三处，再进�
   把 Elsevier 自有 **JA DTD** 转成 JATS 兼容（`section`→`sec`、`para`→`p`、`figure`→`fig`、
   `bib-reference`→`ref`），图按 `<float-anchor refid>` 插回原段落之后，再从 `ars.els-cdn.com` 下 `_lrg` 原图。
   产出 `article.xml`（`--source jats` 直接用）、`_raw/elsevier.xml`、`output/figures/figN.jpg`。
-  key 读取优先级：`--key` > `--key-file` > `ELSEVIER_API_KEY` > `~/.secrets/elsevier.key`。
+  key 三级 fallback：`--key` > `ELSEVIER_API_KEY` > `~/.secrets/elsevier.key`。
   退出码 `2` DOI/PII 无效、`3` 无权限或未返回全文、`4` 网络、`5` 缺 key。
 - `scripts/parse_jats.py`：JATS XML → `content.json`。同时吃 Elsevier 与 Wiley 两系（§10.1 五处差异全实现）。
   参考文献除整条字符串外，还会单独抽出题名（`type=reftitle`，带 `ref` 序号）交给翻译环节。
 - `scripts/parse_pdf.py`：PDF → `content.json`（降级路线，限制见上文）。依赖 pymupdf，
-  要用已安装 `pymupdf` 的 Python 3.10+ 环境运行。
+  需使用已安装 `pymupdf` 的 Python 3.10+ 环境运行。
 - `scripts/agent_translate.py`：agent 翻译交接。`prepare` 分块出任务 + 术语注入 + 缓存；
   `ingest` 回收译文 + 实体还原 + 算 flags；`status` 看进度。
 - `scripts/glossary.py`：术语库 `extract / pending / merge / stats / rollback`。抽取纯脚本零成本，定译交 agent。

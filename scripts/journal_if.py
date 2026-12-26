@@ -90,8 +90,9 @@ def cmd_audit(path: Path, ws: Path) -> int:
         sys.exit(f"[FATAL] 找不到 {ws / '_tmp' / 'content.json'}")
     meta = content.get("meta", {}) or {}
     journal = str(meta.get("journal") or "").strip()
-    table = bb.load_if_table()
-    year = (load(path, {}) or {}).get("year", "?")
+    data = load(path, {}) or {}
+    table = data.get("journals") or {}
+    year = data.get("year", "?")
 
     if not journal:
         print("[SKIP] content.json 没有 meta.journal，无法标注 IF")
@@ -105,7 +106,7 @@ def cmd_audit(path: Path, ws: Path) -> int:
     if value is None:
         print("\n[NEXT] 查到官方 IF 后登记（一条命令写回库，以后同刊自动带徽标）：")
         print(f'  python journal_if.py add --name "{journal}" --if 12.3 --alias "常用缩写"')
-        print("  → 然后 run_all.py --from build --to qa 重跑")
+        print("  → 然后 run_all.py --from build --to qa-check 重跑")
     return 0
 
 

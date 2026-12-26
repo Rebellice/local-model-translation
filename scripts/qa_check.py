@@ -34,7 +34,7 @@ SKILL_DIR = HERE.parent
 CONFIG_PATH = SKILL_DIR / "assets" / "config.json"
 
 PROMPT_LEAK_PAT = re.compile(
-    r"参考下面的翻译|翻译成|只需要输出翻译|只输出翻译结果|不要额外解释|将以下文本翻译"
+    r"参考下面的翻译|英\s*翻译成\s*中|翻译成\s*[：:]|术语参照|只需要输出翻译|只输出翻译结果|不要额外解释|将以下文本翻译"
 )
 
 
@@ -98,22 +98,6 @@ def strip_refhints(s: str) -> str:
     return _RE_HINT_SINGLE.sub("", s)
 
 
-def numbers_core(text: str) -> set[str]:
-    """数字集合，只取每个 token 的底数（与 agent_translate 保持一致）。
-
-    剥 <sup>（引用编号是元数据；且 `5 × 10<sup>6</sup>` vs 中文 `5 × 106` 只比底数才稳定）、
-    剔除 2D/3D（中文写作「二维/三维」）、科学计数法只留数值本体。
-    """
-    t = re.sub(r"<sup>.*?</sup>", " ", text or "", flags=re.DOTALL)
-    t = re.sub(r"\b[23]D\b", " ", t, flags=re.IGNORECASE)
-    out: set[str] = set()
-    for tok in nz.numbers_in(t):
-        m = re.match(r"^(\d+(?:[.,]\d+)?)", tok)
-        if m:
-            out.add(m.group(1).replace(",", "."))
-    return out
-
-
 def paragraphs_of(html: str) -> list[tuple[str, str]]:
     """从最终 HTML 里抽出所有 (.en, .zh) 对。"""
     out = []
@@ -134,7 +118,7 @@ def check_data(ctx: dict, rp: Report) -> None:
     zh = ctx["zh"]
 
     translatable = [i for i in items
-                    if i.get("type") in ("h1", "h2", "h3", "h4", "p", "fig", "tab", "qt", "list", "note")]
+                    if i.get("type") in ("h1", "h2", "h3", "h4", "p", "fig", "tab", "qt", "list", "note", "boxed")]
     # 参考文献题名也是模型必翻项：漏翻了成品就没有悬停题目。
     # 但它不参与下面的数字保真/长度比断言（短句，判据不适用）。
     must_translate = translatable + [i for i in items if i.get("type") == "reftitle"]
@@ -150,10 +134,13 @@ def check_data(ctx: dict, rp: Report) -> None:
     rp.add("D1 空段", "无空白/非中文译文", not empties,
            f"{len(empties)} 条: {','.join(empties[:8])}" if empties else "ok")
 
-    # A0 prompt 泄漏
+    # A0 prompt 泄漏与未还原占位符
     leaks = [i["id"] for i in translatable if PROMPT_LEAK_PAT.search(zh.get(i["id"], "") or "")]
     rp.add("A0 模板泄漏", "译文不含 prompt 残留", not leaks,
            f"{len(leaks)} 条: {','.join(leaks[:8])}" if leaks else "ok")
+    leftover_masks = [i["id"] for i in must_translate if re.search(r"\{\{\d+\}\}", zh.get(i["id"], "") or "")]
+    rp.add("A0 占位符", "译文无未还原的 {{k}} 占位符", not leftover_masks,
+           f"{len(leftover_masks)} 条: {','.join(leftover_masks[:8])}" if leftover_masks else "ok")
 
     # D2 数字保真
     num_bad = []
@@ -161,7 +148,7 @@ def check_data(ctx: dict, rp: Report) -> None:
         en, zt = i.get("en", ""), zh.get(i["id"], "")
         if not zt:
             continue
-        if numbers_core(en) - numbers_core(zt):
+        if nz.numbers_core(en) - nz.numbers_core(zt):
             num_bad.append(i["id"])
     rp.add("D2 数字保真", "原文数字全部出现在译文中", not num_bad,
            f"{len(num_bad)} 条: {','.join(num_bad[:8])}" if num_bad else "ok")
@@ -173,16 +160,30 @@ def check_data(ctx: dict, rp: Report) -> None:
     rp.add("D3 英文残留", f"无连续 >{run_max} 英文词", not mix,
            f"{len(mix)} 条: {','.join(mix[:8])}" if mix else "ok")
 
-    # D4 截断
+    # D4 截断（统一复用 normalize.is_truncated）
     trunc = []
     for i in translatable:
         en, zt = i.get("en", ""), zh.get(i["id"], "")
         if not zt or i.get("type") != "p":
             continue
-        if en.rstrip().endswith((".", "!", "?")) and not nz.has_terminal_punct(zt):
+        if nz.is_truncated(en, zt):
             trunc.append(i["id"])
-    rp.add("D4 截断", "英文以句末标点结束时译文也有", not trunc,
+    rp.add("D4 截断", "英文以句末标点结束时译文完整", not trunc,
            f"{len(trunc)} 条: {','.join(trunc[:8])}" if trunc else "ok")
+
+    # D5 串段（统一复用 normalize.is_merged）
+    merged = [i["id"] for i in translatable
+              if nz.is_merged(zh.get(i["id"], "") or "", i.get("type", "p"))]
+    rp.add("D5 串段", "正文段无疑似多段合并", not merged,
+           f"{len(merged)} 条: {','.join(merged[:8])}" if merged else "ok")
+
+    # D6 照抄原文（echo）
+    echo_n = int(qcfg.get("echo_ngram", 8))
+    echo_th = float(qcfg.get("echo_threshold", 0.6))
+    echoes = [i["id"] for i in translatable
+              if i.get("type") == "p" and nz.ngram_coverage(i.get("en", ""), zh.get(i["id"], "") or "", echo_n) > echo_th]
+    rp.add("D6 照抄", "无大段照抄英文原文", not echoes,
+           f"{len(echoes)} 条: {','.join(echoes[:8])}" if echoes else "ok")
 
     # E 长度比分布
     ratios = []
@@ -225,8 +226,8 @@ def check_html(ctx: dict, rp: Report) -> None:
     rp.add("C2 CSS", "样式已内联", ".para .en::before" in html or ".para .en{" in html,
            "" if ".para .en" in html else "疑似未内联 bilingual.css")
 
-    # C3 图片 base64
-    n_img = html.count("data:image/jpeg;base64,")
+    # C3 图片 base64（兼容 jpeg + png）
+    n_img = len(re.findall(r"data:image/(?:jpeg|png);base64,", html))
     n_fig_items = sum(1 for i in items if i.get("type") == "fig")
     rp.add("C3 图片", "图片全部 base64 内嵌", n_img >= n_fig_items,
            f"内嵌 {n_img} 张 / 图项 {n_fig_items} 个")
@@ -243,35 +244,60 @@ def check_html(ctx: dict, rp: Report) -> None:
            len(pairs_html) > 0,
            f"HTML 抽出 {len(pairs_html)} 对")
 
-    # 用 zh 做桥接：HTML 里的 .zh 应该能在 zh.json 里找到
-    zh_values = {v.strip() for v in zh.values() if v and v.strip()}
+    # 用 zh 做桥接：HTML 里的 .zh 应该能在 zh.json 里找到（O(N) 归一化匹配）
+    def norm(s: str) -> str:
+        return re.sub(r"\s+", "", strip_tags(s))
+
+    zh_norm_set: set[str] = set()
+    _fig_prefix_re = re.compile(r"^(?:图|Figure|Fig\.?)\d+[.．。、:：]?", re.IGNORECASE)
+    for v in zh.values():
+        if not v or not v.strip():
+            continue
+        nv = norm(v)
+        zh_norm_set.add(nv)
+        nv_nopref = _fig_prefix_re.sub("", nv)
+        if nv_nopref:
+            zh_norm_set.add(nv_nopref)
+        for ln in v.splitlines():
+            ln_n = norm(ln)
+            if ln_n:
+                zh_norm_set.add(ln_n)
     unmatched = 0
     for _en, zt in pairs_html:
-        plain = strip_tags(strip_refhints(zt)).strip()
-        # 图注会被 fold_fig_number 加「图 N」前缀，允许前缀差异
-        probe = re.sub(r"^图\s*\d+\s*", "", plain).strip()
-        if plain in zh_values or probe in zh_values:
-            continue
-        if any(probe and probe in v for v in zh_values):
+        plain = norm(strip_refhints(zt))
+        # 图注会被 fold_fig_number 加「图 N」前缀并去掉原有标点，剥前缀后比对
+        probe = _fig_prefix_re.sub("", plain)
+        if not plain or plain in zh_norm_set or probe in zh_norm_set:
             continue
         unmatched += 1
     rp.add("A 正向回溯", "每个中文块都能回溯到 zh.json",
            unmatched == 0, f"{unmatched} 个块对不上" if unmatched else "ok")
 
-    # A2 反向：所有正文段都进了 HTML
-    def norm(s: str) -> str:
-        return re.sub(r"\s+", "", strip_tags(s))
-
+    # A2 反向：所有正文/标题/图表/列表/提示框都进了 HTML（首尾双向校验防尾部截断）
     html_norm = norm(strip_refhints(html))
     absent = []
     for i in items:
-        if i.get("type") not in ("p", "fig", "h2", "h3"):
+        it_type = i.get("type")
+        if it_type not in ("p", "fig", "tab", "list", "qt", "boxed", "h2", "h3", "h4"):
+            continue
+        if it_type == "list":
+            raw_parts = i.get("en_items") or (i.get("en", "") or "").splitlines()
+            for part in raw_parts:
+                ep = norm(part)
+                if not ep:
+                    continue
+                hd = ep[:40]
+                tl = ep[-40:] if len(ep) > 80 else ""
+                if hd not in html_norm or (tl and tl not in html_norm):
+                    absent.append(i["id"])
+                    break
             continue
         en = norm(i.get("en", ""))
         if not en:
             continue
         head = en[:40]
-        if head not in html_norm:
+        tail = en[-40:] if len(en) > 80 else ""
+        if head not in html_norm or (tail and tail not in html_norm):
             absent.append(i["id"])
     rp.add("A2 反向查漏", "所有原文段落都进了 HTML",
            not absent, f"缺 {len(absent)} 条: {','.join(absent[:8])}" if absent else "ok")
@@ -292,9 +318,12 @@ def check_html(ctx: dict, rp: Report) -> None:
     # B 引用↔参考文献
     n_refs = sum(1 for i in items if i.get("type") == "ref")
     if n_refs:
+        body_no_refs = re.sub(r'<ol class="refs">.*?</ol>', "", html, flags=re.S)
+        # 先剥离科学计数法指数（如 10<sup>6</sup>），避免被误判为文献引用 [6]
+        body_for_sup = re.sub(r"\b10\s*<sup>\s*[+\-−–]?\d+\s*</sup>", " ", body_no_refs, flags=re.IGNORECASE)
         cited = set()
         # 上标形式的编号（老产物 / 原文自带）
-        for m in re.finditer(r"<sup>\[?([\d,\s–\-]+)\]?</sup>", html):
+        for m in re.finditer(r"<sup>\[?([\d,\s–\-]+)\]?</sup>", body_for_sup):
             for part in re.split(r",", m.group(1)):
                 part = part.strip()
                 if part.isdigit():
@@ -303,9 +332,9 @@ def check_html(ctx: dict, rp: Report) -> None:
                     seg = re.split(r"[–\-]", part, maxsplit=1)
                     if len(seg) == 2 and seg[0].strip().isdigit() and seg[1].strip().isdigit():
                         cited.update(range(int(seg[0]), int(seg[1]) + 1))
-        # 正文里的裸编号：2026-11 起不再链接化，剥标签后按文本统计
+        # 正文里的裸编号：2026-11 起不再链接化，剥标签后按文本统计（排除参考文献区本身）
         for m in re.finditer(r"\[(\d{1,3}(?:\s*[,;，、–—-]\s*\d{1,3})*)\]",
-                             strip_tags(strip_refhints(html))):
+                             strip_tags(strip_refhints(body_no_refs))):
             for part in re.split(r"[,;，、]", m.group(1)):
                 part = part.strip()
                 if part.isdigit():

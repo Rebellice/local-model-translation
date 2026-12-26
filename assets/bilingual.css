@@ -52,14 +52,19 @@ header.hero .tag{
 }
 header.hero h1{
   font-family:"Bilingual Serif",serif;
-  font-size:25px;line-height:1.45;margin:0 0 6px;font-weight:600;color:var(--ink);
+  font-size:22px;line-height:1.45;margin:0 0 20px;font-weight:600;color:var(--ink);
 }
 header.hero h1.zh{
   font-family:"Bilingual Serif",serif;
-  font-size:23px;font-weight:700;color:var(--ink);
-  margin:0 0 20px;letter-spacing:.04em;
+  font-size:25px;font-weight:700;color:var(--ink);
+  margin:0 0 8px;letter-spacing:.04em;
 }
-header.hero h1.zh::before{
+header.hero h1.en{
+  font-family:"Bilingual Serif",serif;
+  font-size:21px;font-weight:600;color:var(--en-ink);
+  margin:0 0 20px;letter-spacing:0;
+}
+header.hero h1.en::before{
   content:"";display:inline-block;width:22px;height:2px;
   background:var(--accent);vertical-align:middle;margin-right:12px;
 }
@@ -165,6 +170,13 @@ figcaption .lbl,figcaption .cnum{
 table{border-collapse:collapse;width:100%;margin:16px 0 26px;font-size:14px;}
 table th{background:var(--paper-deep);color:var(--ink);font-weight:700;padding:10px 12px;border:1px solid var(--rule);border-top:2px solid var(--accent);text-align:left;}
 table td{padding:9px 12px;border:1px solid var(--rule);vertical-align:top;}
+figure.tbl{margin:28px 0 32px;}
+figure.tbl table{margin:0;}
+.para.boxed{
+  background:var(--paper-deep);border:1px solid var(--rule);
+  border-left:4px solid var(--accent);padding:14px 18px 14px 44px;
+}
+.para.boxed::before{left:12px;top:16px;}
 
 /* ---------- 参考文献 ---------- */
 ol.refs{font-size:13px;line-height:1.78;color:var(--ink-soft);padding-left:26px;}
@@ -189,8 +201,9 @@ footer{
   h2.sec::before{display:none;}
   .para{padding-left:0;}
   .para::before{display:none;}
-  header.hero h1{font-size:21px;}
-  header.hero h1.zh{font-size:19px;}
+  header.hero h1{font-size:19px;}
+  header.hero h1.zh{font-size:21px;}
+  header.hero h1.en{font-size:18px;}
 }
 
 /* ---------- 浏览器打印预览 ---------- */

@@ -44,7 +44,7 @@
    症状：`SEC: 0` 但 `PARA` 正常（其实有 19 节，子章节全没了）。
 5. **报「原文著录异常」前必须回查 XML 结构**。旧的扁平化渲染会把 `<italic>` 与多个
    `<pub-id>` 压成一行，造出 `An . in vitro and in vivo study…`、
-   `10.1186/example-oa-doi PMC000000000000000` 这类**假异常**；
+   `10.1186/s12950-020-00266-0 PMC0000003` 这类**假异常**；
    XML 里其实是干净的。同一轮怀疑 3 条，核实后**只有 1 条是真缺陷**。
 6. **参考文献作者列表可能被转档截断**（EPMC 常只保留前 6 位 + 末位，而出版方原版列全部作者）。
    这属于转档限制，不要当成原文缺陷。
@@ -167,7 +167,7 @@ hitCount = 0，永远不会有 PMCID）。这时唯一可行的是**真浏览器
    本篇切出 3.1 MB / 12 页，标题逐字吻合。
 4. **判断成功要看内容，不要看有没有下载文件**：第一次只盯 Downloads 会误判为失败。
 
-> 2026-11-26 更新：**AI 助手内置浏览器更省事**——带机构登录态、能过 Wiley 的 Cloudflare，且**不必点 DOWNLOAD**（会弹 Windows 另存为），用 PDF 阅读器的「SAVE FOR OFFLINE READING」再从缓存导出即可。步骤见 `fulltext-acquisition.md` 路线 B。
+> 2026-11-26 更新：**AI agent 内置浏览器更省事**——带机构登录态、能过 Wiley 的 Cloudflare，且**不必点 DOWNLOAD**（会弹 Windows 另存为），用 PDF 阅读器的「SAVE FOR OFFLINE READING」再从缓存导出即可。步骤见 `fulltext-acquisition.md` 路线 B。
 
 同一条路在**机构库**上未必管用：特文特大学 Pure 系统的 `/files/{id}/{name}.pdf` 即使拿到确切文件名，
 urllib 与 curl 都是 403（`Just a moment...`），`ws/files` / `ws/portalfiles` / `?download=true` 全是 404/403。

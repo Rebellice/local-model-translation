@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""Step 3: extract embedded figure bitmaps and downscale them for HTML embedding.
+r"""Step 3: extract embedded figure bitmaps and downscale them for HTML embedding.
 
 Usage:
     python extract_figs.py <pdf_path> <fig_dir> "<page:figure,...>"
@@ -63,7 +63,9 @@ def main():
         if not imgs:
             report.append("page %d: NO IMAGE FOUND" % (page_idx + 1))
             continue
-        data = doc.extract_image(imgs[0][0])
+        # 优先选取该页分辨率（像素面积）最大的嵌入图，避免误抓页眉/角标小 logo
+        chosen = max(imgs, key=lambda im: (im[2] or 0) * (im[3] or 0))
+        data = doc.extract_image(chosen[0])
         raw_path = os.path.join(raw_dir, "fig%d.%s" % (fig_num, data["ext"]))
         with open(raw_path, "wb") as fh:
             fh.write(data["image"])
@@ -84,7 +86,7 @@ def main():
         report.append(
             "fig%d <- page %d (xref %s): %dx%d -> %dx%d, %.2f MB -> %.2f MB"
             % (
-                fig_num, page_idx + 1, imgs[0][0], w, h, new_w, new_h,
+                fig_num, page_idx + 1, chosen[0], w, h, new_w, new_h,
                 os.path.getsize(raw_path) / 1048576.0,
                 os.path.getsize(out_path) / 1048576.0,
             )

@@ -8,7 +8,7 @@
 用法：
     # 从 JATS XML 跑到「翻译任务就绪」，agent 翻完后再续跑
     python run_all.py --workspace <ws> --input article.xml --source jats \
-        --title "标题_中英对照.html" --pmcid PMC0000000 --doi 10.1002/example.doi --to translate
+        --title "标题_中英对照.html" --pmcid PMC0000000 --doi 10.1002/xxxx --to translate
 
     # agent 完成翻译与校对后，续跑组装与断言
     python run_all.py --workspace <ws> --from build --to qa-check
@@ -39,7 +39,7 @@ PY = sys.executable
 STEPS = ["parse", "figs", "translate", "refine", "qa", "build", "inline", "qa-check"]
 DESC = {
     "parse": "解析原文 → _tmp/content.json",
-    "figs": "取图 → output/figures/figN.jpg",
+    "figs": "取图 → output/figures/figN.{jpg,png}",
     "translate": "生成 agent 翻译任务（agent 翻完后另行 ingest）",
     "refine": "生成精修队列 → _tmp/refine_queue.json",
     "qa": "agent 校对队列 → _tmp/qa_work/tasks（校对后 ingest --apply）",
@@ -93,10 +93,13 @@ def main() -> int:
     ap.add_argument("--source", choices=["jats", "pdf"], default="jats")
     ap.add_argument("--title", default=None, help="输出 HTML 文件名，默认从 meta.title 生成")
     ap.add_argument("--from", dest="from_step", choices=STEPS, default="parse")
-    ap.add_argument("--to", dest="to_step", choices=STEPS, default="qa")
+    ap.add_argument("--to", dest="to_step", choices=STEPS, default="translate")
     ap.add_argument("--ingest", action="store_true",
                     help="translate 步骤跑完 prepare 后直接回收 agent 已写好的译文")
     ap.add_argument("--mode", choices=["none", "full", "slice"], default="full")
+    ap.add_argument("--no-mask", action="store_true", help="关闭保守原子占位符 Masking")
+    ap.add_argument("--no-tm", action="store_true", help="关闭固定标题字典/模板/句级 TM")
+    ap.add_argument("--no-repair", action="store_true", help="关闭 ingest 后确定性自动修复")
     ap.add_argument("--glossary", default=None,
                     help="术语库 json；不传则用 config.glossary 指向的内置库（绝对路径）")
     ap.add_argument("--pmcid", default="", help="figs 步骤需要（JATS 路线）")
@@ -149,25 +152,49 @@ def main() -> int:
                 shutil.copy2(inp, dst)
 
     # ---------- figs
+    def _existing_fig_nums(d: Path) -> set[int]:
+        import re
+        nums: set[int] = set()
+        if not d.exists():
+            return nums
+        for ext in ("jpg", "jpeg", "png"):
+            for fp in d.glob(f"fig[0-9]*.{ext}"):
+                m = re.search(r"fig(\d+)", fp.name)
+                if m and fp.stat().st_size > 0:
+                    nums.add(int(m.group(1)))
+        return nums
+
     n_fig_got = -1
     if do["figs"]:
+        import json as _json
         fig_dir = out_dir / "figures"
+        content_data = _json.loads((tmp / "content.json").read_text(encoding="utf-8")) or {}
+        declared_figs = {
+            int(it["fig"]) for it in (content_data.get("items") or [])
+            if it.get("type") == "fig" and str(it.get("fig") or "").isdigit()
+        }
+        have_figs = _existing_fig_nums(fig_dir)
         xml = tmp / "article.xml"
-        if xml.exists() and (args.pmcid or args.doi):
+        if declared_figs and declared_figs <= have_figs:
+            print(f"\n[SKIP] figs：output/figures 已有全部 {len(declared_figs)} 张图", flush=True)
+            n_fig_got = len(have_figs)
+        elif xml.exists() and (args.pmcid or args.doi):
             argv = [str(HERE / "fetch_figs.py"), str(xml), args.pmcid, args.doi, str(fig_dir)]
             rc = run_step("figs", argv, ws)
-            n_fig_got = len(list(fig_dir.glob("fig[0-9]*.jpg"))) if fig_dir.exists() else 0
-            if rc or n_fig_got == 0:
+            have_figs = _existing_fig_nums(fig_dir)
+            n_fig_got = len(have_figs)
+            if rc or (declared_figs and n_fig_got == 0):
                 # 取图全失败时立刻中止：继续跑只会在 inline 阶段因占位符填不上而失败，
                 # 错误信息离现场太远，排查成本高（实测踩过）。
                 print("\n[FATAL] 一张图都没取到，后续 inline 必然报 'unresolved placeholders'。")
                 print("  三条路，任选其一：")
                 print("    ① 重试：EPMC/PMC 偶发 5xx，隔几分钟再跑一次 --from figs --to inline")
-                print("    ② 手工放图：把 fig1.jpg…figN.jpg 放进 output\\figures，再 --from build --to inline")
-                print("    ③ 复用同篇旧工作区的图：copy <旧ws>\\output\\figures\\*.jpg 到本工作区")
+                print("    ② 手工放图：把 fig1.{jpg,png}…figN.{jpg,png} 放进 output\\figures，再 --from build --to inline")
+                print("    ③ 复用同篇旧工作区的图：copy <旧ws>\\output\\figures\\*.{jpg,png} 到本工作区")
                 return 1
-            if n_fig_got < 99:
-                print(f"[WARN] 取到 {n_fig_got} 张图，若正文图项更多，inline 会报缺占位符", flush=True)
+            if declared_figs and not (declared_figs <= have_figs):
+                miss_figs = sorted(declared_figs - have_figs)
+                print(f"[WARN] 取到 {n_fig_got}/{len(declared_figs)} 张图，缺失 {miss_figs}，inline 会报缺占位符", flush=True)
         else:
             print("\n[SKIP] figs：没有 _tmp/article.xml 或没给 --pmcid/--doi", flush=True)
 
@@ -175,6 +202,10 @@ def main() -> int:
     if do["translate"]:
         argv = [str(HERE / "agent_translate.py"), "prepare",
                 "--workspace", str(ws), "--mode", args.mode]
+        if args.no_mask:
+            argv += ["--no-mask"]
+        if args.no_tm:
+            argv += ["--no-tm"]
         gloss = resolve_glossary(args.glossary)
         if gloss.exists():
             argv += ["--glossary", str(gloss)]
@@ -184,8 +215,10 @@ def main() -> int:
         if rc:
             return rc
         if args.ingest:
-            rc = run_step("ingest", [str(HERE / "agent_translate.py"), "ingest",
-                                     "--workspace", str(ws)], ws)
+            in_argv = [str(HERE / "agent_translate.py"), "ingest", "--workspace", str(ws)]
+            if args.no_repair:
+                in_argv += ["--no-repair"]
+            rc = run_step("ingest", in_argv, ws)
             if rc:
                 print("[WARN] ingest 有缺项（agent 译文没写全），继续后续步骤", flush=True)
 
@@ -197,7 +230,8 @@ def main() -> int:
 
     # ---------- qa（出 agent 校对任务；校对结果由 agent 写入后另行 ingest）
     if do["qa"]:
-        rc = run_step("qa", [str(HERE / "qa_agent.py"), "prepare", "--workspace", str(ws)], ws)
+        qa_argv = [str(HERE / "qa_agent.py"), "prepare", "--workspace", str(ws)]
+        rc = run_step("qa", qa_argv, ws)
         if rc:
             print("[WARN] 校对任务生成有失败项，继续后续步骤", flush=True)
 

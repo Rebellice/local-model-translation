@@ -52,15 +52,39 @@ def get(url, timeout=120):
     return urllib.request.urlopen(req, timeout=timeout).read()
 
 
+def _label_fig_no(label: str, fallback: int) -> int:
+    m = re.search(r"(?:Figure|Fig\.?|图)\s*0*(\d+)", label or "", re.IGNORECASE)
+    if m:
+        return int(m.group(1))
+    m2 = re.search(r"(\d+)", label or "")
+    return int(m2.group(1)) if m2 else fallback
+
+
 def parse_figs(xml_path):
-    """[(index, label, href)] in document order."""
+    """[(fig_no, label, href)] following <fig><label> numbering, skipping graphical abstracts."""
     root = ET.parse(xml_path).getroot()
+    abstract_figs = set()
+    for ab in root.iter():
+        if ab.tag.split("}")[-1] == "abstract":
+            for f in ab.iter():
+                if f.tag.split("}")[-1] == "fig":
+                    abstract_figs.add(id(f))
     out = []
+    seen = set()
+    seq = 0
     for fig in root.iter():
         if fig.tag.split("}")[-1] != "fig":
             continue
-        lab = fig.find(".//{*}label")
-        lab = "".join(lab.itertext()).strip() if lab is not None else ""
+        if id(fig) in abstract_figs:
+            continue
+        lab_el = fig.find("{*}label")
+        if lab_el is None:
+            lab_el = fig.find(".//{*}label")
+        lab = "".join(lab_el.itertext()).strip() if lab_el is not None else ""
+        if not lab and (("undfig" in (fig.get("id") or "")) or fig.get("fig-type") == "graphic"):
+            continue
+        if not lab:
+            continue
         hrefs = []
         for g in fig.iter():
             if g.tag.split("}")[-1] in ("graphic", "inline-graphic"):
@@ -69,18 +93,27 @@ def parse_figs(xml_path):
                         hrefs.append(v)
         if not hrefs:                      # e.g. graphics abstract, no <graphic>
             continue
+        seq += 1
+        no = _label_fig_no(lab, seq)
+        if no in seen:
+            continue
+        seen.add(no)
         jpg = [h for h in hrefs if h.lower().endswith(".jpg")]
-        out.append((len(out) + 1, lab, (jpg or hrefs)[0]))
+        out.append((no, lab, (jpg or hrefs)[0]))
     return out
 
 
-def save_jpeg(raw, dst):
-    """Normalise to JPEG. Sizing policy (2026-11-02): >1500 shrink, <820 upscale 1.5x."""
+def save_image(raw, dst_base_no_ext):
+    """Normalise to JPEG when PIL is available; otherwise keep native extension (.jpg/.png)."""
     try:
         from PIL import Image
     except ImportError:
-        open(dst, "wb").write(raw)
-        return None, None
+        is_png = raw[:8] == b"\x89PNG\r\n\x1a\n"
+        ext = ".png" if is_png else ".jpg"
+        dst = dst_base_no_ext + ext
+        with open(dst, "wb") as fh:
+            fh.write(raw)
+        return None, dst
     im = Image.open(io.BytesIO(raw))
     im = im.convert("RGB")
     w, h = im.size
@@ -89,12 +122,22 @@ def save_jpeg(raw, dst):
     elif w < MINW_TARGET:
         nw = min(round(w * 1.5), 900)
         im = im.resize((nw, round(h * nw / w)), Image.LANCZOS)
+    dst = dst_base_no_ext + ".jpg"
     im.save(dst, "JPEG", quality=88, optimize=True, progressive=True)
-    return im.size
+    return im.size, dst
+
+
+def save_jpeg(raw, dst):
+    """兼容旧签名：若无 PIL 且原图为 PNG，则改写 .png 并打印提示。"""
+    base, _ext = os.path.splitext(dst)
+    size, actual = save_image(raw, base)
+    if actual != dst:
+        print("  [WARN] 未安装 Pillow，原图为 PNG，已改存为 %s" % os.path.basename(actual))
+    return size
 
 
 def try_springer(doi, figs, outdir, got):
-    if not doi.lower().startswith("10.1038/"):
+    if not doi or not doi.lower().startswith("10.1038/"):
         return
     tag = "springer-full"
     base = ("https://media.springernature.com/full/springer-static/image/"
@@ -106,7 +149,7 @@ def try_springer(doi, figs, outdir, got):
         for ext in (".png", ".jpg"):
             try:
                 raw = get(base + stem + ext, timeout=60)
-                size = save_jpeg(raw, os.path.join(outdir, "fig%d.jpg" % n))
+                size, _ = save_image(raw, os.path.join(outdir, "fig%d" % n))
                 got[n] = (tag, size)
                 print("  fig%d <- springer-full %s" % (n, size))
                 break
@@ -115,7 +158,7 @@ def try_springer(doi, figs, outdir, got):
 
 
 def try_epmc_zip(pmcid, figs, outdir, got):
-    if len(got) == len(figs):
+    if not pmcid or len(got) == len(figs):
         return
     print("  downloading EPMC supplementaryFiles ZIP (can be 60-100 MB)...")
     try:
@@ -123,28 +166,32 @@ def try_epmc_zip(pmcid, figs, outdir, got):
     except Exception as exc:
         print("  EPMC zip failed:", exc)
         return
-    z = zipfile.ZipFile(io.BytesIO(raw))
-    members = {os.path.basename(i.filename).lower(): i.filename for i in z.infolist()}
+    try:
+        z = zipfile.ZipFile(io.BytesIO(raw))
+    except zipfile.BadZipFile as exc:
+        print("  EPMC zip invalid:", exc)
+        return
+    members = {os.path.basename(i.filename).lower(): i for i in z.infolist() if not i.is_dir()}
     for n, lab, href in figs:
         if n in got:
             continue
         key = os.path.basename(href).lower()
-        member = members.get(key)
-        if member is None:
+        info = members.get(key)
+        if info is None:
             stem = os.path.splitext(key)[0]
             for k, v in members.items():
                 if os.path.splitext(k)[0] == stem:
-                    member = v
+                    info = v
                     break
-        if member is None:
+        if info is None or info.file_size > 100 * 1024 * 1024:
             continue
-        size = save_jpeg(z.read(member), os.path.join(outdir, "fig%d.jpg" % n))
+        size, _ = save_image(z.read(info.filename), os.path.join(outdir, "fig%d" % n))
         got[n] = ("epmc-zip", size)
         print("  fig%d <- epmc-zip %s" % (n, size))
 
 
 def try_pmc_page(pmcid, figs, outdir, got):
-    if len(got) == len(figs):
+    if not pmcid or len(got) == len(figs):
         return
     try:
         html = get("https://pmc.ncbi.nlm.nih.gov/articles/%s/" % pmcid, timeout=45).decode("utf-8", "ignore")
@@ -162,9 +209,13 @@ def try_pmc_page(pmcid, figs, outdir, got):
         u = by_name.get(os.path.basename(href).lower())
         if u is None:
             continue
-        size = save_jpeg(get(u), os.path.join(outdir, "fig%d.jpg" % n))
-        got[n] = ("pmc-cdn", size)
-        print("  fig%d <- pmc-cdn %s" % (n, size))
+        try:
+            raw = get(u, timeout=60)
+            size, _ = save_image(raw, os.path.join(outdir, "fig%d" % n))
+            got[n] = ("pmc-cdn", size)
+            print("  fig%d <- pmc-cdn %s" % (n, size))
+        except Exception as exc:
+            print("  fig%d <- pmc-cdn failed: %s" % (n, exc))
 
 
 def main():

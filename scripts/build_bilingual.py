@@ -39,8 +39,25 @@ import normalize as nz  # noqa: E402
 # ---------------------------------------------------------------- 文本处理
 
 _ALLOWED_INLINE = re.compile(
-    r"</?(?:i|b|em|strong|sup|sub|span|br|scp|u|small)\b[^>]*>", re.IGNORECASE
+    r"<(/?)(i|b|em|strong|sup|sub|span|br|scp|u|small)\b([^>]*)>", re.IGNORECASE
 )
+_SAFE_ATTR = re.compile(r'\s+(class|lang|dir|title)\s*=\s*(?:"([^"]*)"|\'([^\']*)\')', re.IGNORECASE)
+
+
+def _sanitize_tag(m: re.Match) -> str:
+    """仅保留安全属性（class/lang/dir/title），彻底剥离 on* 与 javascript: 等危险属性。"""
+    slash, name, raw_attrs = m.group(1), m.group(2).lower(), m.group(3) or ""
+    if slash:
+        return f"</{name}>"
+    safe_parts: list[str] = []
+    for am in _SAFE_ATTR.finditer(raw_attrs):
+        attr = am.group(1).lower()
+        val = am.group(2) if am.group(2) is not None else (am.group(3) or "")
+        if "javascript:" in val.lower():
+            continue
+        safe_parts.append(f' {attr}="{html.escape(val, quote=True)}"')
+    self_close = " /" if raw_attrs.rstrip().endswith("/") and name == "br" else ""
+    return f"<{name}{''.join(safe_parts)}{self_close}>"
 
 
 def esc_text(s: str) -> str:
@@ -61,7 +78,7 @@ def keep_html(s) -> str:
     holders: list[str] = []
 
     def stash(m: re.Match) -> str:
-        holders.append(m.group(0))
+        holders.append(_sanitize_tag(m))
         return f"\x00{len(holders) - 1}\x00"
 
     masked = _ALLOWED_INLINE.sub(stash, s)
@@ -121,10 +138,10 @@ def render_hero(meta: dict, items: list[dict], zh: dict, if_table: dict | None =
 
     parts = ['<header class="hero"><div class="inner">',
              '<span class="tag">中英对照全译本</span>']
-    if title_en:
-        parts.append(f"<h1>{keep_html(title_en)}</h1>")
     if title_zh:
         parts.append(f'<h1 class="zh">{esc_text(title_zh)}</h1>')
+    if title_en:
+        parts.append(f'<h1 class="en">{keep_html(title_en)}</h1>')
     if authors:
         parts.append(f'<div class="authors">{keep_html(authors)}</div>')
     if bits:
@@ -426,25 +443,32 @@ def main() -> int:
                 rows.append(f'<div class="para" id="{lid}">'
                             f'<div class="en">{e_html}</div>'
                             f'<div class="zh">{z_html}</div></div>')
-            body.append('<div class="para">' + "\n".join(rows) + "</div>")
+            body.append("\n".join(rows))
         elif t == "fig":
             no = int(it.get("fig") or 0)
             body.append(render_figure(it, zt))
             placed_figs.add(no)
         elif t == "tab":
-            body.append('<div class="para">' + render_table_wrap(it, zt) + "</div>")
+            no = int(it.get("tab") or 0)
+            anchor = f' id="tab{no}"' if no else ""
+            body.append(f'<figure class="tbl"{anchor}>\n' + render_table_wrap(it, zt) + "\n</figure>")
         elif t == "formula":
             body.append(f'<div class="formula">{esc_text(it.get("en", ""))}</div>')
+        elif t == "boxed":
+            body.append(render_para(it, zt, "boxed", title_of, len(refs)))
         elif t == "qt":
             body.append(render_para(it, zt, "", title_of, len(refs)))
         elif t in ("ref", "reftitle"):
             continue
         # 未知类型：跳过而不是崩
 
-    # ---- 兜底：content.json 里没给位置但有图文件，追加到末尾
+    # ---- 兜底：content.json 里没给位置但有图文件，追加到末尾（兼容 jpg/jpeg/png）
     fig_dir = ws / "output" / "figures"
     if fig_dir.exists():
-        for p in sorted(fig_dir.glob("fig[0-9]*.jpg")):
+        cand_figs = []
+        for ext in ("jpg", "jpeg", "png"):
+            cand_figs.extend(fig_dir.glob(f"fig[0-9]*.{ext}"))
+        for p in sorted(cand_figs, key=lambda x: x.name):
             m = re.search(r"fig(\d+)", p.name)
             if not m:
                 continue

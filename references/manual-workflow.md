@@ -5,7 +5,7 @@
 ### 1. 提取文本与图片清单
 
 ```powershell
-& "<venv>\Scripts\python.exe" "<skill>/scripts/extract_pdf.py" "<pdf 路径>" "<工作区>\_tmp"
+python "<skill>/scripts/extract_pdf.py" "<pdf 路径>" "<工作区>\_tmp"
 ```
 
 产出 `_tmp/raw_text.txt`（逐页正文 + 每页 `IMG xref=… w=… h=…` 清单）与 `_tmp/pdf_meta.json`。
@@ -27,7 +27,7 @@
 ### 3. 提取并压缩图片
 
 ```powershell
-& "<venv>\Scripts\python.exe" "<skill>/scripts/extract_figs.py" "<pdf 路径>" "<工作区>\output\figures" "6:1,7:2,8:3"
+python "<skill>/scripts/extract_figs.py" "<pdf 路径>" "<工作区>\output\figures" "6:1,7:2,8:3"
 ```
 
 末位参数是 `页码(0基):图号` 的逗号分隔映射（由第 2 步得到）。
@@ -99,8 +99,8 @@ Elsevier 金 OA 的 ScienceDirect PDF 一律 403（`pdfft?isDTMRedir=true&downlo
 
 ```html
 <div class="para">
-  <div class="en">We firstly measured TargetX expression in monocytes ...</div>
-  <div class="zh">我们首先检测了单核细胞中的 TargetX 表达 ……</div>
+  <div class="en">We firstly measured GENE1 expression in monocytes ...</div>
+  <div class="zh">我们首先检测了单核细胞中的 GENE1 表达 ……</div>
 </div>
 ```
 
@@ -110,15 +110,15 @@ Elsevier 金 OA 的 ScienceDirect PDF 一律 403（`pdfft?isDTMRedir=true&downlo
 <figure>
   <img src="__FIG1__" alt="Figure 1">
   <figcaption>
-    <div class="en"><span class="lbl">Figure 1.</span> TargetX is upregulated ...</div>
-    <div class="zh"><span class="lbl">图 1.</span> TargetX 在……中表达上调</div>
+    <div class="en"><span class="lbl">Figure 1.</span> GENE1 is upregulated ...</div>
+    <div class="zh"><span class="lbl">图 1.</span> GENE1 在……中表达上调</div>
   </figcaption>
 </figure>
 ```
 
 翻译与排版规则：
 
-- **专有名词一律保留英文**：基因/蛋白名（CEBPD、RIPK3）、细胞亚群标识（Neu_CD177、Mo_CXCL9）、软件与算法（Seurat、limma、CIBERSORT、WGCNA）、试剂与货号、数据库编号（GSE13904）。用 `<span class="term">` 标注基因名。
+- **专有名词一律保留英文**：基因/蛋白名（GENE2、RIPK3）、细胞亚群标识（Neu_CD177、Mo_CXCL9）、软件与算法（Seurat、limma、CIBERSORT、WGCNA）、试剂与货号、数据库编号（GSE13904）。用 `<span class="term">` 标注基因名。
 - **英文原文需先清理再入档**：
   - 还原断行连字符：`dysfunc-tion` → `dysfunction`。
   - 还原连字（ligature）：`inﬂammatory` → `inflammatory`（ﬁ U+FB01、ﬂ U+FB02 在 PDF 提取文本中普遍存在）。
@@ -172,8 +172,8 @@ fig 6   -> para 33 | Establishment and Functional Vali… | 在装配完整 HoC 
 <figure id="fig3">
   <img src="__FIG3__" alt="Fig. 3" width="1500" height="1717">
   <figcaption>
-    <div class="en"><span class="lbl">Fig. 3</span> Device design and overview of cell culture configurations…</div>
-    <div class="zh"><span class="cnum">图 3</span> 器件设计与细胞培养构型概览。（a）实验装置的计算机辅助设计图……</div>
+    <div class="en"><span class="lbl">Fig. 3</span> Device design and overview of organoid and cell configurations…</div>
+    <div class="zh"><span class="cnum">图 3</span> 器件设计与类器官/细胞构型概览。（a）微流控芯片的计算机辅助设计图……</div>
   </figcaption>
 </figure>
 ```
@@ -208,7 +208,7 @@ all(base64.b64decode(b64[:40]+"==")[:2] == b"\xff\xd8")  # 且解码出来确实
 ### 5. 合并并内嵌图片
 
 ```powershell
-& "<venv>\Scripts\python.exe" "<skill>/scripts/build_html.py" "<skill 目录>" "<工作区>" "output/文件名.html"
+python "<skill>/scripts/build_html.py" "<skill 目录>" "<工作区>" "output/文件名.html"
 ```
 
 脚本按 `_tmp/part*.html` 文件名顺序拼接，把 `__FIGn__` 替换为 `output/figures/figN.jpg` 的 base64，并把 `assets/bilingual.css` 内联进 `<head>`（若片段里有 `__CSS__` 占位），输出自包含 HTML。
@@ -265,7 +265,7 @@ cmd = [chrome, "--headless=new", "--disable-gpu", "--no-sandbox", "--hide-scroll
 
 **图的内容层级也要对齐用途——汇报版只写结论。** 用户原话：「不要展示具体数据，只展示结论」。同一张流程图按用途分两版：
 
-- **汇报版**：剂量（80 mg/kg）、时间点（1/6/12 h）、检测数值与比值（W/D、损伤评分）全部不出现，改成结论句——「剂量依赖性提高生存率」「减轻组织水肿」「抑制下游通路激活」「敲除目标基因后保护作用消失」。图号（Fig.N）保留，便于指着图讲；卡片底下的源文献信息也保留。
+- **汇报版**：剂量（80 mg/kg）、时间点（1/6/12 h）、检测数值与比值（W/D、损伤评分）全部不出现，改成结论句——「剂量依赖性提高生存率」「减轻肺水肿」「抑制 NF-κB 激活」「敲除 GENE1 后保护作用消失」。图号（Fig.N）保留，便于指着图讲；卡片底下的源文献信息也保留。
 - **精读版**：可保留剂量、时间点与指标方向（↑↓）。
 
 改版成本极低：**坐标与卡片骨架完全不动，只替换各节点内的文字**，再重出 PNG 即可（本案例保持 1600×900 全部坐标不变，仅换文字）。

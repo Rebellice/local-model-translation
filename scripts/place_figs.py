@@ -64,22 +64,21 @@ def main():
     pos, last, rows = [], -1, []
     for n in range(1, nfig + 1):
         pat = re.compile(FIG_RE.format(n=n), re.I)
-        idx = next((i for i, t in enumerate(texts) if t and pat.search(t)), None)
-        cited = idx is not None
-        if idx is None:
-            idx = len(texts) - 1          # never cited -> park at the end
+        raw_idx = next((i for i, t in enumerate(texts) if t and pat.search(t)), None)
+        idx = raw_idx if raw_idx is not None else len(texts) - 1  # never cited -> park at the end
         clamped = max(idx, last)
         last = clamped
         pos.append(clamped)
         rows.append({
-            "fig": n, "paragraph": clamped, "first_citation": idx, "clamped": clamped != idx,
+            "fig": n, "paragraph": clamped, "first_citation": raw_idx,
+            "clamped": raw_idx is not None and clamped != idx,
             "section": section_of(paras[clamped]),
             "preview": re.sub(r"\s+", " ", texts[clamped])[:40],
         })
 
     for r in rows:
         flag = " (clamped from %d)" % r["first_citation"] if r["clamped"] else ""
-        if not r["clamped"] and r["first_citation"] is None:
+        if r["first_citation"] is None:
             flag = " (NOT CITED - parked at last paragraph)"
         print("fig %-3d -> para %-4d | %-28s | %s%s"
               % (r["fig"], r["paragraph"], r["section"][:28], r["preview"], flag))

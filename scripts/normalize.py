@@ -275,11 +275,8 @@ def chunk_text(text: str, max_chars: int = 1500, min_chars: int = 900,
         if len(candidate) <= max_chars:
             buf = candidate
             continue
-        if buf and len(buf) >= min_chars:
-            chunks.append(buf)
-            buf = sent
-        elif buf:
-            # buf 还没到最小长度，但加上这句会超 —— 直接收掉 buf 保证不超上限
+        if buf:
+            # 加上这句会超上限 —— 先收掉 buf 保证每块不超过 max_chars
             chunks.append(buf)
             buf = sent
         else:
@@ -320,10 +317,15 @@ def _hard_cut(text: str, limit: int) -> int:
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
 _WORD_EN_RE = re.compile(r"[A-Za-z][A-Za-z'\-]*")
+_SUP_DIGITS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻−⁺", "0123456789--+")
+_NUM_BASE = r"\d{1,3}(?:,\d{3})+(?!\d)|\d+(?:[.,]\d+)?"
 _NUM_RE = re.compile(
-    r"\d+(?:[.,]\d+)?(?:\s*[×x]\s*10\s*[\^]?\s*[-−]?\d+)?"
+    rf"(?:{_NUM_BASE})(?:\s*[×x]\s*10\s*\^?\s*[-−+]?\d+)?"
     r"(?:\s*[%‰])?"
 )
+_SCI_EXP_RE = re.compile(r"(?:[×x*]\s*)?10\s*\^\s*([+\-]?\d+)")
+_SUP_EXP_TAG_RE = re.compile(r"(\b10)\s*<sup>\s*([+\-−–]?\d+)\s*</sup>", re.IGNORECASE)
+_ANY_SUP_TAG_RE = re.compile(r"<sup>.*?</sup>", re.DOTALL | re.IGNORECASE)
 
 
 def count_cjk(text: str) -> int:
@@ -348,16 +350,72 @@ def char_ratio(en: str, zh: str) -> float:
     return count_cjk(zh) / n_en if n_en else 0.0
 
 
+def _normalize_sci_and_commas(text: str) -> str:
+    """统一科学计数法指数（10<sup>6</sup> / 10^6 / 10⁶ -> 10^6），并剥掉非指数 <sup>。"""
+    t = _SUP_EXP_TAG_RE.sub(lambda m: f"{m.group(1)}^{m.group(2).replace('−', '-').replace('–', '-')}", text or "")
+    t = _ANY_SUP_TAG_RE.sub(" ", t)
+    # Unicode 上标指数：仅在 10 后紧跟上标数字/符号时转换
+    def _uni_exp(m: re.Match) -> str:
+        exp = m.group(1).translate(_SUP_DIGITS).replace(" ", "")
+        return f"10^{exp}"
+    t = re.sub(r"\b10([⁰¹²³⁴⁵⁶⁷⁸⁹⁻−⁺]+)", _uni_exp, t)
+    # 其余独立上标数字也规整掉（防 10⁻⁶ 之类漏网）
+    t = re.sub(r"\b[23]D\b", " ", t, flags=re.IGNORECASE)
+    return t
+
+
+def _norm_number_token(raw: str) -> str:
+    """区分千分位逗号（1,000 / 1,234,567 -> 1000 / 1234567）与欧式小数逗号（0,05 -> 0.05）。"""
+    if re.fullmatch(r"\d{1,3}(?:,\d{3})+", raw):
+        return raw.replace(",", "")
+    return raw.replace(",", ".")
+
+
 def numbers_in(text: str) -> list[str]:
     """抽取数字 token（含单位与科学计数法），归一化后用于保真比对。"""
+    t = _normalize_sci_and_commas(text)
     out = []
-    for m in _NUM_RE.finditer(text):
+    for m in _NUM_RE.finditer(t):
         tok = m.group(0)
         tok = (tok.replace("μ", "u").replace("µ", "u")
                   .replace("×", "x").replace("−", "-")
                   .replace(" ", "").replace("\u00a0", ""))
         out.append(tok)
     return out
+
+
+def numbers_core(text: str) -> set[str]:
+    """统一的数字断言集合：底数（正确处理千分位与小数）+ 科学计数法指数（10^6 等）。
+
+    所有脚本（agent_translate / qa_agent / qa_check）共用本函数，避免口径分叉。
+    """
+    t = _normalize_sci_and_commas(text)
+    out: set[str] = set()
+    # 先抽科学计数法指数（如 10^6、10^-3），再从去掉 ^exp 后的文本里抽底数
+    for m in _SCI_EXP_RE.finditer(t):
+        out.add(f"10^{m.group(1)}")
+    t_no_exp = _SCI_EXP_RE.sub(lambda m: " ", t)
+    for m in re.finditer(_NUM_BASE, t_no_exp):
+        out.add(_norm_number_token(m.group(0)))
+    return out
+
+
+def is_truncated(en: str, zh: str, ratio_limit: float = 0.25) -> bool:
+    """统一的截断判定（仅在正文段调用）：英文以句末标点结尾、中文缺失句末标点且字符比偏低。"""
+    en_s = (en or "").rstrip()
+    if not en_s.endswith((".", "!", "?")):
+        return False
+    if has_terminal_punct(zh or ""):
+        return False
+    return char_ratio(en_s, zh or "") < ratio_limit
+
+
+def is_merged(zh: str, itype: str = "p") -> bool:
+    """统一的串段判定：仅对正文段落（type=='p'）生效，避免误伤有序列表。"""
+    if itype != "p":
+        return False
+    leads = re.findall(r"(?:^|\n)\s*(\d+(?:\.\d+)*)[.、)]", zh or "")
+    return len(leads) >= 2
 
 
 def ngram_coverage(source: str, target: str, n: int = 8) -> float:

@@ -1,15 +1,16 @@
 {
   "_comment": "pdf-bilingual-translation 配置。所有脚本的唯一配置源。翻译与语义校对由 AI agent 完成，本文件不再包含任何本地模型配置；这里只保留翻译交接参数、术语库与 QA 阈值。",
   "translate": {
-    "_comment": "agent 翻译交接参数：分块大小与 flags 判据。mode 决定术语注入档位。",
+    "_comment": "agent 翻译交接参数：单一低 token batch 分卷架构 + 保守原子占位符 Masking + 句级 TM + 确定性自动后修复。",
+    "batch_max_chars": 14000,
+    "enable_masking": true,
+    "enable_tm": true,
+    "auto_repair": true,
+    "tm_file": "glossary/tm.jsonl",
     "mode": "full",
-    "temperature_note": "agent 翻译不使用采样参数；此字段仅为历史记录保留",
-    "max_tokens_ratio": 1.2,
-    "max_tokens_floor": 512,
     "chunk": {
-      "max_chars": 1500,
-      "min_chars": 900,
-      "hard_max_chars": 2400
+      "max_chars": 4500,
+      "hard_max_chars": 6000
     },
     "cache_file": "_tmp/.translate_cache.json"
   },

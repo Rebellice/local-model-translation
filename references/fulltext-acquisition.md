@@ -59,8 +59,8 @@ https://api.crossref.org/prefixes/{前缀}/works?rows=3&select=DOI,link
 一条命令（`--outdir` 直接给翻译工作区）：
 
 ```bat
-python ^
-  scripts\fetch_jats.py --doi 10.1186/example-oa-doi --outdir <ws>
+"python" ^
+  scripts\fetch_jats.py --doi 10.1186/s12950-020-00266-0 --outdir <ws>
 ```
 
 它依次做四件事：
@@ -72,8 +72,8 @@ python ^
 
 ```bat
 :: 其它用法
---pmid 00000000          :: 也可从 PMID 进
---pmcid PMC0000000       :: 已知道 PMCID 时最直接
+--PMID 00000000          :: 也可从 PMID 进
+--pmcid PMC0000003       :: 已知道 PMCID 时最直接
 --no-supp                :: 只要正文，跳过 ZIP（网络差时用）
 --json                   :: 机器可读摘要
 ```
@@ -91,7 +91,7 @@ curl -L -o article.xml "https://www.ebi.ac.uk/europepmc/webservices/rest/{PMCID}
 
 ## 路线 A′：出版方直连 PDF（Springer / BMC / CUP，2026-11-26 实测）
 
-**Springer Nature Link 没有 Cloudflare，机构权限按出口 IP 识别**，不靠登录态——文章页会写 `Access provided by <机构名>`，而右上角仍是 `Log in`，就是这个意思。所以一条 HTTP 请求就够，**不需要浏览器**：
+**Springer Nature Link 没有 Cloudflare，机构权限按出口 IP 识别**，不靠登录态——文章页会写 `Access provided by your institution`，而右上角仍是 `Log in`，就是这个意思。所以一条 HTTP 请求就够，**不需要浏览器**：
 
 ```
 https://link.springer.com/content/pdf/{DOI}.pdf        # Springer（10.1007/*）
@@ -100,14 +100,14 @@ https://link.springer.com/content/pdf/{DOI}.pdf        # BMC（10.1186/*）同�
 
 带普通桌面 UA（`Mozilla/5.0 … Chrome/140`）+ `Accept: application/pdf`，`urllib` 即可。
 
-实测四类（订阅期刊文章 / protocol 章节 / 书章节 / OA 对照）全部 200 + `application/pdf`：
+实测四类全部 200 + `application/pdf`：
 
 | 类型 | DOI | 结果 |
 |---|---|---|
-| Research 订阅文（无 OA 标记） | `10.1007/example-research` | 约 7 MB / 17 页 |
-| 书籍 protocol 章节（页标 "preview of subscription content"） | `10.1007/example-protocol` | 约 840 KB |
-| 书章节 | `10.1007/example-chapter` | 约 660 KB |
-| OA 文（对照） | `10.1007/example-oa` | 约 2 MB |
+| Research 订阅文（无 OA 标记） | `10.1007/s00011-026-02378-4` | 7,095,784 B / 17 页 |
+| 书籍 protocol 章节（页标 "preview of subscription content"） | `10.1007/7651_2024_545` | 841,397 B |
+| 书章节 | `10.1007/7651_2024_575` | 660,552 B |
+| OA 文（对照） | `10.1007/s00011-024-01933-1` | 2,031,979 B |
 
 连明确标注订阅的章节也通，说明本机 IP 权限覆盖 Springer 全站（article / chapter / OA 同一套路径）。
 
@@ -119,9 +119,9 @@ CUP 的 Atypon core 服务路径不在 Cloudflare 的挑战规则里，**不需�
 https://www.cambridge.org/core/services/aop-cambridge-core/content/view/{PII}
 ```
 
-PII 形如 `S0000000000000000`，两种拿法：Crossref 的 `link` 字段里直接带；或走 `doi.org` 的 302 从 `Location` 抠。
+PII 形如 `S1935789325000692`，两种拿法：Crossref 的 `link` 字段里直接带；或走 `doi.org` 的 302 从 `Location` 抠。
 
-实测多篇 2025–2026 新文全部 200 + `application/pdf`（如 `10.1017/example.doi`）。要点：带 `Referer: https://www.cambridge.org/` 更稳。
+实测 3/3 全部 200 + `application/pdf`，含 2025–2026 新文（`10.1017/dmp.2025.69`、`10.1017/pds.2026.10556`、`10.1017/ilm.2025.10116`）。要点：带 `Referer: https://www.cambridge.org/` 更稳。
 
 要点（通用）：
 
@@ -145,10 +145,21 @@ header: Wiley-TDM-Client-Token: <token>
 
 ```bat
 set WILEY_TDM_TOKEN=<token>
-python scripts\fetch_wiley_tdm.py --doi 10.1002/example.doi --outdir <ws>
+python scripts\fetch_wiley_tdm.py --doi 10.1002/adhm.202401843 --outdir <ws>
 ```
 
-实测多篇、多个 Wiley 期刊均返回 `200 + application/pdf + %PDF-` 头，且与浏览器「离线保存」拿到的版本**字节数、页数、首页文本完全一致** —— 是出版社原版，不是阅读器重打包。
+2026-11-26 实测六篇、两个期刊，全部 `200 + application/pdf + %PDF-` 头：
+
+| DOI | 期刊 | 结果 |
+|---|---|---|
+| `10.1002/adhm.202401843` | Adv Healthc Mater | 4,572,180 B / 23 页 |
+| `10.1002/adhm.71984` | Adv Healthc Mater | 3,049,493 B / 15 页 |
+| `10.1002/adhm.71910` | Adv Healthc Mater | 5,189,495 B |
+| `10.1002/adhm.71968` | Adv Healthc Mater | 4,395,080 B |
+| `10.1002/adma.75826` | Adv Mater | 8,171,807 B / 35 页 |
+| `10.1002/adma.75347`、`75116` | Adv Mater | 4,796,950 B / 4,235,472 B |
+
+关键校验：`adhm.202401843` 的 TDM 版本 **4,572,180 字节**，与此前用内置浏览器「离线保存」拿到的版本**字节数相同、23 页、首页文本一字不差** —— 是出版社原版，不是阅读器重打包。
 
 要点：
 
@@ -161,7 +172,7 @@ python scripts\fetch_wiley_tdm.py --doi 10.1002/example.doi --outdir <ws>
 
 ## 路线 B：内置浏览器（Cloudflare 站点，且没有 TDM 接口）
 
-用 **AI 助手内置浏览器**（若有）。它带着本机机构**登录态**（Wiley 那种要登录的站才用得上），且能过 Wiley 的 Cloudflare——这两点是被驱动的 Playwright/Edge 做不到的。
+用 **AI agent 内置浏览器**（`mcp__browser__*` 工具）。它带着本机机构**登录态**（Wiley 那种要登录的站才用得上），且能过 Wiley 的 Cloudflare——这两点是被驱动的 Playwright/Edge 做不到的。
 
 > Springer 走 A′（IP 直连）、Wiley 走 A″（TDM API），**都不必开浏览器**。B 只留给既没有直连、也没有 TDM 接口的 Cloudflare 站（RSC、部分 Atypon），或必须交互登录的站。
 
@@ -174,7 +185,7 @@ python scripts\fetch_wiley_tdm.py --doi 10.1002/example.doi --outdir <ws>
 
 ```python
 import shutil, pymupdf
-src = r'<浏览器用户数据目录>\...\Cache\Cache_Data\f_0000xx'
+src = r'<local-path>'
 shutil.copy2(src, r'<ws>\paper.pdf')
 d = pymupdf.open(r'<ws>\paper.pdf'); print(d.page_count, d.metadata.get('title'))
 ```
@@ -184,7 +195,7 @@ d = pymupdf.open(r'<ws>\paper.pdf'); print(d.page_count, d.metadata.get('title')
 7. 进流水线：`run_all.py --source pdf --input paper.pdf`。
 8. 只抓到 PDF 时，参考文献题名要靠 `_tmp/refs_meta.json` 补（见 SKILL.md「agent 要做的事」）。
 
-**详细步骤与已知坑**（部分阅读器 DOM 提取报错、PDF 页截图偶发超时、坐标随窗口尺寸变、tab 释放后要重开）请结合你所用 AI 助手内置浏览器的操作文档处理。
+**详细步骤、坐标、四个已知坑**（Wiley 的 `dom_cua_get_visible_dom` 必报错、PDF 页截图偶发超时、坐标随窗口尺寸变、tab 释放后要重开）见 `browser-fulltext-fetch` skill 的 `references/AI agent-内置浏览器.md`。
 
 ### B2：原生 PDF 查看器站点（没有「离线保存」菜单）
 
@@ -224,9 +235,9 @@ python scripts\fetch_elsevier.py --doi 10.1016/j.example.2026.000001 --outdir <w
 3. 把 Elsevier 自有 **JA DTD** 转成 JATS 兼容：`section`→`sec`、`para`→`p`、`figure`→`fig`、`table`→`table-wrap`、`bib-reference`→`ref`、`cross-ref`→`xref`。**图按 `<float-anchor refid="figN"/>` 插回原段落之后**，剩下的补到文末。
 4. 从 `https://ars.els-cdn.com/content/image/1-s2.0-{PII}-gr{n}_lrg.jpg` 下原图（带 `Referer` 即可，无需鉴权）。
 
-实测典型 Elsevier 订阅长文（约 30 节 / 百余段 / 11 图 / 5 表 / 175 条文献）：`parse_jats.py` 可完整还原正文、标题、图表和全部参考文献，`figures_map` 图号一一对应。
+实测 `10.1016/j.example.2026.000001`：32 节 / 127 段 / 11 图 / 5 表 / **175 条文献**，11 张图全部下成功；`parse_jats.py` 承接后产出 69 段正文 / 32 标题 / 11 图 / 5 表 / 175 文献 / 11,356 词，`figures_map` 为 1←gr1 … 11←gr11，图号全对。
 
-**key 从哪来**：`dev.elsevier.com` 注册即得（免费）；或向机构图书馆索取。建议把 key 存进本机单独的文本或 JSON 文件里，按优先级读取：`--key` > `--key-file <文件路径>` > 环境变量 `ELSEVIER_API_KEY` > `~/.secrets/elsevier.key`。**不要把 key 写进脚本正文、文档或聊天记录。**
+**key 从哪来**：`dev.elsevier.com` 注册即得（免费）；或向机构图书馆索取。key 存 `~/.secrets/elsevier.key`，脚本三级 fallback（`--key` > 环境变量 `ELSEVIER_API_KEY` > 该文件）。**不要把 key 写进脚本正文或文档。**
 
 坑：
 
@@ -247,6 +258,6 @@ python scripts\fetch_elsevier.py --doi 10.1016/j.example.2026.000001 --outdir <w
 
 | 需求 | 去哪 |
 |---|---|
-| 只要文件、不做翻译 | 直接用本仓库 `scripts/fetch_*.py` 或浏览器离线保存 |
+| 只要文件、不做翻译 | `browser-fulltext-fetch`（含脚本路线与内置浏览器路线） |
 | 要翻译成中英对照 | 本 skill：拿到底本后进 `run_all.py` |
-| 需要 PubMed 检索/综述 | 配合对应检索类 skill 或 PubMed 官网使用 |
+| 需要 PubMed 检索/综述 | `pubmed-lit-review` / `pubmed-literature-search` |

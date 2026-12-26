@@ -4,9 +4,9 @@
 
 一条命令拿到翻译流水线的 OA 底本：
 
-    python fetch_jats.py --doi 10.1186/example-oa-doi --outdir <ws>
-    python fetch_jats.py --pmid 00000000 --outdir <ws> --no-supp
-    python fetch_jats.py --pmcid PMC0000000 --outdir <ws>
+    python fetch_jats.py --doi 10.1186/s12950-020-00266-0 --outdir <ws>
+    python fetch_jats.py --PMID 00000000 --outdir <ws> --no-supp
+    python fetch_jats.py --pmcid PMC0000002 --outdir <ws>
 
 产出：
     <outdir>/article.xml       JATS 全文（可直接 --source jats）
@@ -27,7 +27,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-UA = "local-model-translation-fetch-jats/1.0 (+local research use)"
+UA = "AI agent-fetch-jats/1.0 (+local research use)"
 EPMC = "https://www.ebi.ac.uk/europepmc/webservices/rest"
 IDCONV = "https://www.ncbi.nlm.nih.gov/pmc/utils/idconv/v1.0/"
 ESEARCH = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
@@ -71,7 +71,7 @@ def look_pmcid_epmc_search(doi=None, pmid=None):
 
 
 def look_pmcid_idconv(identifier, email):
-    url = "%s?ids=%s&format=json&tool=local-model-translation-fetch-jats&email=%s" % (
+    url = "%s?ids=%s&format=json&tool=AI agent-fetch-jats&email=%s" % (
         IDCONV, urllib.parse.quote(identifier), urllib.parse.quote(email))
     body, _ = http_get(url, 45)
     if not body:
@@ -194,7 +194,7 @@ def safe_extract(zip_path, dest):
     return n
 
 
-def fetch_supp(pmcid, outdir, timeout):
+def fetch_supp(pmcid, outdir, timeout, keep_zip=False):
     url = "%s/%s/supplementaryFiles" % (EPMC, pmcid)
     log("取补充材料/插图 ZIP（可能较大，timeout=%ss）" % timeout)
     body, final = http_get(url, timeout)
@@ -211,6 +211,12 @@ def fetch_supp(pmcid, outdir, timeout):
     os.makedirs(dest, exist_ok=True)
     n = safe_extract(zpath, dest)
     log("解压 %d 个文件 → supp/" % n)
+    if not keep_zip:
+        try:
+            os.remove(zpath)
+            log("已清理临时包 _supp.zip")
+        except OSError:
+            pass
     return dest, n
 
 
@@ -251,9 +257,9 @@ def place_figs(xml_path, supp_dir, outdir):
             continue
         with open(src, "rb") as fh:
             raw = fh.read()
-        size = ff.save_jpeg(raw, os.path.join(figdir, "fig%d.jpg" % n))
+        size, actual = ff.save_image(raw, os.path.join(figdir, "fig%d" % n))
         got[n] = {"n": n, "label": lab, "href": href, "source": "epmc-supp", "size": size}
-        log("fig%d <- supp/%s %s" % (n, os.path.basename(src), size))
+        log("fig%d <- supp/%s (%s) %s" % (n, os.path.basename(src), os.path.basename(actual), size))
 
     manifest = [got.get(n) or {"n": n, "label": lab, "href": href, "source": "", "size": None}
                 for n, lab, href in figs]
@@ -265,15 +271,17 @@ def place_figs(xml_path, supp_dir, outdir):
 def main():
     ap = argparse.ArgumentParser(description="DOI/PMID/PMCID → JATS XML + 补充材料")
     g = ap.add_mutually_exclusive_group(required=True)
-    g.add_argument("--doi", help="如 10.1186/example-oa-doi")
+    g.add_argument("--doi", help="如 10.1186/s12950-020-00266-0")
     g.add_argument("--pmid", help="PubMed ID")
     g.add_argument("--pmcid", help="PMC ID，可带或不带 PMC 前缀")
     ap.add_argument("--outdir", default=".", help="输出目录（默认当前目录）")
-    ap.add_argument("--email", default=os.environ.get("UNPAYWALL_EMAIL", "research@example.com"),
+    ap.add_argument("--email", default=os.environ.get("UNPAYWALL_EMAIL", "AI agent@example.com"),
                     help="Unpaywall/NCBI 要求的联系邮箱")
     ap.add_argument("--timeout", type=int, default=60, help="XML 请求超时秒数（默认 60）")
     ap.add_argument("--supp-timeout", type=int, default=150, help="ZIP 请求超时秒数（默认 150）")
     ap.add_argument("--no-supp", action="store_true", help="只要正文 XML，不取补充材料")
+    ap.add_argument("--only-supp", action="store_true", help="仅重取补充材料与插图（复用已有 article.xml）")
+    ap.add_argument("--keep-zip", action="store_true", help="解压后保留 _supp.zip")
     ap.add_argument("--no-place-figs", action="store_true",
                     help="不把 ZIP 里的图按图号落到 output/figures/")
     ap.add_argument("--json", action="store_true", help="输出机器可读摘要")
@@ -292,18 +300,24 @@ def main():
             print(json.dumps({"ok": False, "reason": "no_pmcid", "hint": "route B"}, ensure_ascii=False))
         return 2
 
-    xml_path, err = fetch_xml(pmcid, outdir, args.timeout)
-    if not xml_path:
-        msg = "有 PMCID（%s）但取不到开放全文：%s。多数是尚未进入 EPMC 开放全文，改走路线 B。" % (pmcid, err)
-        print(msg, file=sys.stderr)
-        if args.json:
-            print(json.dumps({"ok": False, "reason": "no_open_fulltext", "pmcid": pmcid,
-                              "error": err, "hint": "route B"}, ensure_ascii=False))
-        return 3
+    xml_path = os.path.join(outdir, "article.xml")
+    if args.only_supp:
+        if not os.path.exists(xml_path):
+            print("找不到 %s，无法 --only-supp" % xml_path, file=sys.stderr)
+            return 2
+    else:
+        xml_path, err = fetch_xml(pmcid, outdir, args.timeout)
+        if not xml_path:
+            msg = "有 PMCID（%s）但取不到开放全文：%s。多数是尚未进入 EPMC 开放全文，改走路线 B。" % (pmcid, err)
+            print(msg, file=sys.stderr)
+            if args.json:
+                print(json.dumps({"ok": False, "reason": "no_open_fulltext", "pmcid": pmcid,
+                                  "error": err, "hint": "route B"}, ensure_ascii=False))
+            return 3
 
     supp_dir, nfiles = (None, 0)
     if not args.no_supp:
-        supp_dir, nfiles = fetch_supp(pmcid, outdir, args.supp_timeout)
+        supp_dir, nfiles = fetch_supp(pmcid, outdir, args.supp_timeout, keep_zip=args.keep_zip)
 
     fig_count, figdir = (0, None)
     if supp_dir and not args.no_place_figs:

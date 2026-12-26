@@ -110,7 +110,7 @@ def body_text(items: list[dict]) -> str:
     不剥标签的话 `<sup>[1]</sup>` 会让 n-gram 抽出 `sup sup` 这种假高频
     （实测 49 次，直接污染候选表首位）。
     """
-    keep = {"h1", "h2", "h3", "h4", "p", "fig", "tab", "qt", "list", "note"}
+    keep = {"h1", "h2", "h3", "h4", "p", "fig", "tab", "qt", "list", "note", "boxed"}
     return "\n".join(at.strip_inline(i.get("en", "")) for i in items if i.get("type") in keep)
 
 
@@ -148,9 +148,9 @@ def extract_candidates(items: list[dict], min_freq: int = 2) -> dict:
         return out
 
     result: dict[str, list[dict]] = {}
-    result["gene"] = collect(GENE, "gene", min_freq)          # GENE1 / CD31
-    result["abbrev"] = collect(ABBREV, "abbrev", min_freq)    # ELISA / PCR / MRI
-    result["hyphen"] = collect(HYPHEN, "hyphen", min_freq)    # cell-free-assay
+    result["gene"] = collect(GENE, "gene", min_freq)          # GENE1 / GENE2 / CD31
+    result["abbrev"] = collect(ABBREV, "abbrev", min_freq)    # PDMS / TEER / HUVEC
+    result["hyphen"] = collect(HYPHEN, "hyphen", min_freq)    # organ-on-a-chip
     # 短语只从**标题**抽：正文里的首字母大写串多半是句子开头（`The chip is placed`）
     result["phrase"] = collect(TRANS, "phrase", min_freq, source=heads)[:60]
 

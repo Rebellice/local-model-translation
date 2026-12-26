@@ -13,7 +13,7 @@
 图注：PDF 文本自带「Figure 1.」前缀，此处**只识别不重加前缀**——加前缀会导致
 「Figure 1　Figure 1. …」（SKILL.md 记录过这个双重陷阱）。
 
-依赖：pymupdf。
+依赖：pymupdf（需使用已安装 pymupdf 的 Python 3.10+ 环境）。
 用法：
     python parse_pdf.py --pdf paper.pdf --workspace <ws> [--first-page-body 2]
 """
@@ -54,7 +54,7 @@ NOISE_PATTERNS = [
     re.compile(r"^www\.", re.I),
     re.compile(r"Downloaded from", re.I),
     re.compile(r"^\d{4,}\s*,?\s*\d{4}.*Downloaded", re.I),
-    re.compile(r"^(?:Adv\.|J\.|Nat\.|Sci\.|Cell|Nature)\s.*\d{4}\s*,\s*\d+", re.I),
+    re.compile(r"^(?:Adv\.|J\.|Nat\.|Sci\.|Cell|Nature)\s.{0,100}\d{4}\s*,\s*\d+(?!.*[.!?]\s*$)", re.I),
     re.compile(r"^Page\s+\d+\s+of\s+\d+$", re.I),
     re.compile(r"^\d{1,4}$"),
     re.compile(r"^(?:This article is protected|All rights reserved)", re.I),
@@ -168,7 +168,7 @@ def crossref_meta(doi: str) -> dict:
     import urllib.request
     try:
         url = "https://api.crossref.org/works/" + urllib.parse.quote(doi, safe="")
-        req = urllib.request.Request(url, headers={"User-Agent": "local-model-translation/1.0"})
+        req = urllib.request.Request(url, headers={"User-Agent": "AI agent-translation/1.0"})
         msg = _json.loads(urllib.request.urlopen(req, timeout=20).read())["message"]
     except Exception:
         return {}
@@ -324,9 +324,11 @@ def collect_blocks(doc) -> tuple[list[dict], float]:
             text = join_lines(texts)
             # PDF 的排版连字（ﬁ/ﬂ/ﬀ）看着一样，但搜索与复制会失配，统一还原成 ASCII
             text = text.translate(LIGATURES)
-            # 首页脚注（ESI 声明 + 单位地址 + 授权声明）常被 pymupdf 并进正文块尾部，
-            # 单块判噪判不掉，只能在块内从标记处一路切到块尾。
-            text = ESI_FOOTNOTE.sub("", text).strip()
+            # 仅在第 1 页下半部或明显脚注特征（带 †/* 或紧随 DOI）时截断，避免跨页误删正文
+            if pno == 0 and ESI_FOOTNOTE.search(text):
+                blk_y0 = float((blk.get("bbox") or (0, 0, 0, 0))[1])
+                if blk_y0 > page_h * 0.65 or re.search(r"[†*]\s*Electronic supplementary information|Electronic supplementary information[^\n]{0,120}DOI", text, re.I):
+                    text = ESI_FOOTNOTE.sub("", text).strip()
             if not text:
                 continue
             size = statistics.median(sizes) if sizes else 0.0
@@ -551,22 +553,6 @@ def split_refs(ref_blocks: list[dict]) -> list[str]:
     joined = " ".join(b["text"] for b in ref_blocks)
     joined = re.sub(r"^\s*(?:REFERENCES?|References?|参考文献)\s*", "", joined.strip())
     joined = re.sub(r"(\w)-\s+([a-z])", r"\1\2", joined)
-    # 优先识别方括号编号：`[1] Jimmy Lei Ba, ...`（arXiv / IEEE / NeurIPS 等常见）
-    bsep = re.compile(r"(?:^|(?<=\s))\[(\d{1,3})\]\s+(?=[^\Wa-z])")
-    bmarks = [(m.start(), int(m.group(1))) for m in bsep.finditer(joined)]
-    bout: list[str] = []
-    bpos: list[tuple[int, int]] = []
-    for pos, num in bmarks:
-        if num == len(bpos) + 1:
-            bpos.append((pos, num))
-    if len(bpos) >= 3:
-        for i, (pos, _) in enumerate(bpos):
-            end = bpos[i + 1][0] if i + 1 < len(bpos) else len(joined)
-            body = re.sub(r"^\[\d{1,3}\]\s*", "", joined[pos:end].strip())
-            if body:
-                bout.append(body)
-        if len(bout) >= 3:
-            return bout
     # 两种编号形态：`17. Nguyen, N. M. …`（多数刊）与 `1 I. Kim, …`（RSC/ACS，
     # 编号后不带点）。后者只认「数字 + 空白 + 大写/数码开头」，靠连续递增过滤误命中。
     sep = re.compile(r"(?:^|(?<=\s))(\d{1,3})\s*(?:\.\s*|\s+)(?=[^\Wa-z])")
@@ -738,6 +724,18 @@ def split_abstract_label(blocks: list[dict]) -> tuple[list[dict], int]:
     return out, n
 
 
+def _is_junk_pdf_title(t: str) -> bool:
+    s = (t or "").strip()
+    if not s or len(s) < 4:
+        return True
+    if re.search(r"\d\s*\.\.\s*\d", s):
+        return True
+    return bool(re.search(
+        r"^(?:untitled|microsoft word\b|arxiv:\s*\S+|doi:\s*\S+|\S+\.pdf$|\d+$|document\d*$)",
+        s, re.I
+    ))
+
+
 def parse(pdf_path: Path, body_start_page: int = 1) -> dict:
     import pymupdf  # 延迟导入：JATS 路线不需要它
 
@@ -767,10 +765,20 @@ def parse(pdf_path: Path, body_start_page: int = 1) -> dict:
 
     n_split = 0
     kws: list[str] = []
+    # 在判噪丢弃前提取 Keywords 行（兼容 body_start_page=0/1 与任意首页位置）
+    for b in raw:
+        if b["page"] > 1:
+            break
+        mkw = re.match(r"^(?:Keywords?|Key\s?words?)\s*[:：]\s*(.+)$", b["text"], re.I)
+        if mkw:
+            kws = [k.strip() for k in re.split(r"[|;；,，]", mkw.group(1)) if k.strip()]
+            break
     if body_start_page == 0:
         classified, n_split, _abs = lift_front_matter(classified)
         if not n_split:                          # 正序版面：标题/作者/ABSTRACT 在前
-            classified, n_trim, kws = trim_front_before_first_section(classified)
+            classified, n_trim, kws_trim = trim_front_before_first_section(classified)
+            if kws_trim and not kws:
+                kws = kws_trim
             n_split = n_trim
 
     classified, n_abs = split_abstract_label(classified)
@@ -799,7 +807,7 @@ def parse(pdf_path: Path, body_start_page: int = 1) -> dict:
     doc.close()
 
     # 首页/次页的大字号块当标题（title_blk 已在裁前置件之前认好）
-    if title_blk is not None and not meta.get("title"):
+    if title_blk is not None and _is_junk_pdf_title(meta.get("title", "")):
         meta["title"] = title_blk["text"]
 
     # 刊名/年份/卷期页/作者：PDF 文本里只有 DOI 可靠，其余交给 Crossref 补齐，
@@ -814,9 +822,9 @@ def parse(pdf_path: Path, body_start_page: int = 1) -> dict:
                 meta[k] = cr[k]
         if cr.get("authors") and not meta.get("authors"):
             meta["authors"] = cr["authors"]
-        if cr.get("title_crossref") and not meta.get("title"):
+        if cr.get("title_crossref") and _is_junk_pdf_title(meta.get("title", "")):
             meta["title"] = cr["title_crossref"]
-        # PDF 自带的 metadata 常是排版流水号（`xxxxxx 3796..3804 ++`），
+        # PDF 自带的 metadata 常是排版流水号（`d2nr05490f 3796..3804 ++`），
         # 有 Crossref 题名时以它为准，否则封面与浏览器标签都是乱码。
         if cr.get("title_crossref") and re.search(r"\d\s*\.\.\s*\d", str(meta.get("title") or "")):
             meta["title"] = cr["title_crossref"]
@@ -826,12 +834,13 @@ def parse(pdf_path: Path, body_start_page: int = 1) -> dict:
     if body_start_page == 0:
         if title_blk is not None:
             front_ids.add(id(title_blk))
-        for b in classified:
+        for idx_b, b in enumerate(classified):
             if b["page"] != 0 or b["type"] not in ("h1", "h2", "p"):
                 continue
             t = b["text"]
-            if len(t) < 240 and "[" not in t and re.search(
-                    r"(?:Department of|School of|University|Institute|Hospital|Laboratory)", t):
+            if (idx_b < 15 and len(t) < 240 and "[" not in t
+                    and not t.rstrip().endswith(".")
+                    and re.search(r"(?:Department of|School of|University|Institute|Hospital|Laboratory)", t)):
                 front_ids.add(id(b))
             elif len(t) < 240 and re.match(
                     r"^(?:[A-Z][\w\-']+\s+[A-Z][\w\-']*[\d,*]*\s*,?\s*){3,}", t):
@@ -891,7 +900,7 @@ def parse(pdf_path: Path, body_start_page: int = 1) -> dict:
 
     meta["counts"] = {
         "paras": sum(1 for i in items if i["type"] == "p"),
-        "headings": sum(1 for i in items if i["type"] in ("h1", "h2", "h3")),
+        "headings": sum(1 for i in items if i["type"] in ("h1", "h2", "h3", "h4")),
         "figs": sum(1 for i in items if i["type"] == "fig"),
         "tabs": sum(1 for i in items if i["type"] == "tab"),
         "refs": sum(1 for i in items if i["type"] == "ref"),

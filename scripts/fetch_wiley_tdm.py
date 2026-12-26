@@ -4,7 +4,7 @@
 
 用法：
     set WILEY_TDM_TOKEN=<你的 token>
-    python fetch_wiley_tdm.py --doi 10.1002/example.doi --outdir <ws>
+    python fetch_wiley_tdm.py --doi 10.1002/adhm.202401843 --outdir <ws>
 
     python fetch_wiley_tdm.py --dois doi1 doi2 doi3 --outdir <ws>
     python fetch_wiley_tdm.py --doi ... --outdir <ws> --json
@@ -32,6 +32,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 API = "https://api.wiley.com/onlinelibrary/tdm/v1/articles/%s"
@@ -47,7 +48,7 @@ def safe_name(doi: str) -> str:
 
 def fetch_one(doi: str, token: str, timeout: int) -> tuple[int, dict]:
     """返回 (退出码, 结果字典)。"""
-    url = API % doi
+    url = API % urllib.parse.quote(doi, safe="")
     req = urllib.request.Request(url, headers={
         "User-Agent": UA,
         "Wiley-TDM-Client-Token": token,
