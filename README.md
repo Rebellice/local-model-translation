@@ -19,7 +19,8 @@
 
 下面是拿人工智能领域的经典开放获取论文 *Attention Is All You Need*（arXiv:1706.03762，15 页、2 张架构图、4 张表格、40 条参考文献）实际跑出来的结果：
 
-- **完整单文件成品**（约 0.82 MB，下载后双击用浏览器打开，断网也能看，鼠标停在 `[5, 2, 35]` 等引用上就能看到中文题目）：[examples/attention-is-all-you-need-bilingual.html](examples/attention-is-all-you-need-bilingual.html)
+- **在线直接看渲染后的成品**（推荐！点开就是真网页，鼠标停在 `[5, 2, 35]` 等引用上就能看到中文题目）：[点此在线预览《Attention Is All You Need》中英对照全译本](https://rebellice.github.io/local-model-translation/examples/attention-is-all-you-need-bilingual.html)
+- **想存到电脑断网看**（约 0.82 MB 单文件）：打开[文件页面](examples/attention-is-all-you-need-bilingual.html)，点右上角的下载按钮（↓ / `Download raw file`）保存到本地后双击用浏览器打开即可（GitHub 直接点 `.html` 只会显示源码）。
 - **自检结果**：19 / 19 项自动质量检查全部通过（`PASS 19 / WARN 0 / FAIL 0`）
 
 ### 封面、目录与摘要对照
